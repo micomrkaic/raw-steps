@@ -82,6 +82,29 @@ function ok = raw_test()
     check('  no output asked for: writes <name>.jpg', exist('syn.jpg', 'file') == 2);
     check('  bad save extension is refused before developing', ~isempty(strfind(err_of(@() raw_develop(A{:}, 'save', 'o.bmp')), 'must end in')));
     check('  display options belong to raw_steps', ~isempty(strfind(err_of(@() raw_develop(A{:}, 'mode', 'grid')), 'unknown option')));
+    % 16 bits, and what the saved file says about itself
+    [d16, I16] = raw_develop(A{:}, 'demosaic', 'half', 'bits', 16, 'save', 'o16.tif');  evalc('raw_develop(A{:}, ''demosaic'', ''half'', ''bits'', 16, ''save'', ''o16.png'');');
+    check('16 bits: same picture, finer steps', isa(d16, 'uint16') && max(abs(double(d16(:)) / 257 - double(d1(:)))) <= 0.51 && numel(unique(d16(:))) > 2000);
+    check('  16-bit TIFF and PNG read back exactly', isequal(imread('o16.tif'), d16) && isequal(imread('o16.png'), d16));
+    fid = fopen('o16.png');  by = fread(fid, 80, 'uint8=>char')';  fclose(fid);
+    check('  a PNG says its colours are sRGB', ~isempty(strfind(by, 'sRGB')) && ~isempty(strfind(by, 'gAMA')) && ~isempty(strfind(I16.tagged, 'sRGB')));
+    evalc('raw_develop(A{:}, ''demosaic'', ''half'', ''bits'', 16);');
+    check('  no output asked for with 16 bits: writes <name>.tif', exist('syn.tif', 'file') == 2 && isa(imread('syn.tif'), 'uint16') && size(imread('syn.tif'), 3) == 3);
+    imwrite(uint16(t * 16383), 'syn.tif');                        % (the mosaic again: the line above wrote over it)
+    check('  16 bits into a JPEG is refused; so is 12 bits', ~isempty(strfind(err_of(@() raw_develop(A{:}, 'bits', 16, 'save', 'o.jpg')), 'JPEG holds 8')) && ...
+          ~isempty(strfind(err_of(@() raw_develop(A{:}, 'bits', 12)), '''bits'' must be')));
+    % batch
+    mkdir('b');  copyfile('syn.tif', 'b/one.tif');  copyfile('syn.tif', 'b/two.tif');  copyfile('id.cube', 'b/zzz.tif');
+    B = A(2:end);  Rb = evalc_quiet(@() raw_batch('b/*.tif', 'bo', B{:}, 'demosaic', 'half', 'format', 'png'));
+    check('raw_batch: two files developed, the unreadable one reported, the run not stopped', isequal({Rb.status}, {'ok', 'ok', 'failed'}) && ...
+          isequal(imread('bo/one.png'), d1) && exist('bo/two.png', 'file') == 2 && ~isempty(Rb(3).error) && isempty(Rb(3).saved));
+    Rb = evalc_quiet(@() raw_batch('b/*.tif', 'bo', B{:}, 'demosaic', 'half', 'format', 'png', 'overwrite', false));
+    check('  overwrite off: what is there is skipped', isequal({Rb.status}, {'skipped', 'skipped', 'failed'}));
+    Rb = evalc_quiet(@() raw_batch({'b/one.tif', 'syn.tif', 'b/two.tif'}, '', B{:}, 'demosaic', 'half', 'bits', 16));
+    check('  a list of files; default folder "developed" beside the first; 16 bits gives TIFFs', isequal({Rb.status}, {'ok', 'ok', 'ok'}) && ...
+          exist('b/developed/one.tif', 'file') == 2 && exist('b/developed/syn.tif', 'file') == 2 && isa(imread('b/developed/two.tif'), 'uint16'));
+    check('  a wrong option stops the run at the first file', ~isempty(strfind(err_of(@() raw_batch('b/*.tif', 'bo', B{:}, 'colour', 3)), 'unknown option')) && ...
+          ~isempty(strfind(err_of(@() raw_batch('b/*.nef')), 'no raw files found')));
     % demosaic modes, on a sharp grey pattern whose true image is known
     zp = single(0.5 + 0.4 * cos((X .^ 2 + Y .^ 2) / 900));  imwrite(uint16(zp * 16383), 'zp.tif');
     Z = {'zp.tif', 'cfa', 'RGGB', 'bl', 0, 'wl', 16383, 'M', eye(3), 'wb', [1 1 1], 'hot', 0, 'nr', [0 0], ...
@@ -182,6 +205,11 @@ function ok = raw_test()
         delete(ft);
       else
         printf('  --    orientation-tagged copy: exiftool not found, skipped\n');
+      end
+      if system('command -v exiftool >/dev/null 2>&1') == 0
+        [~, Ij] = raw_develop(f, 'demosaic', 'half', 'save', 'meta.jpg');  [~, tx] = system('exiftool -s3 -Make -ISO -ColorSpace -Orientation meta.jpg');
+        tx = strsplit(strtrim(tx), "\n");  [~, t0] = system(sprintf('exiftool -s3 -Make -ISO "%s"', f));  t0 = strsplit(strtrim(t0), "\n");
+        check('saved JPEG carries the camera data and says sRGB', numel(tx) == 3 && isequal(tx(1:2), t0(1:2)) && strcmp(tx{3}, 'sRGB') && ~isempty(strfind(Ij.tagged, 'camera data')), strjoin(tx, ' | '));
       end
       tic;  [o, S] = evalc_quiet(@() raw_steps(f, 'mode', 'none'));  t = toc;
       mc = squeeze(mean(mean(double(o), 1), 2))';

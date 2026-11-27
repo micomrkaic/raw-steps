@@ -1,9 +1,10 @@
 # raw-steps
 
-Develop Bayer raw files (NEF, ORF, ...) in GNU Octave. Two entry points over
-one pipeline:
+Develop Bayer raw files (NEF, ORF, ...) in GNU Octave. Three entry points
+over one pipeline:
 
 - **`raw_develop`** gives the finished image.
+- **`raw_batch`** does that for a whole folder.
 - **`raw_steps`** shows the image after every step of the way there: decode,
   orientation, black level, hot pixels, white balance, demosaic, noise
   reduction, colour matrix, tone, film LUT, sharpening, output.
@@ -12,6 +13,10 @@ one pipeline:
 img = raw_develop('samples/AAA_2641.NEF');                        % full size, 8-bit sRGB
 raw_develop('samples/PB200163.ORF', 'lut', 'tests/luts/warm_print.cube', 'save', 'cat.jpg')
 raw_develop('x.NEF', 'ev', 0.5, 'wb', 'grey', 'lut', 'film.cube', 'lutmix', 0.7)   % writes x.jpg
+raw_develop('x.NEF', 'bits', 16, 'save', 'x.tif')                 % 16-bit TIFF for further editing
+
+raw_batch('shots')                                                % every raw file -> shots/developed/*.jpg
+raw_batch('shots/*.NEF', 'out', 'lut', 'film.cube', 'format', 'png')
 
 raw_steps('samples/AAA_2641.NEF')                                 % page opens in the browser
 raw_steps('samples/PB200163.ORF', 'lut', 'tests/luts/bw_contrast.cube')
@@ -19,6 +24,7 @@ raw_steps('x.NEF', 'roi', [1800 2600 500 700])                    % every step a
 [out, S] = raw_steps('x.NEF', 'mode', 'none');                    % the result and the steps
 
 help raw_develop        % all developing options
+help raw_batch          % folders, wildcards, lists
 help raw_steps          % the display options
 ```
 
@@ -33,6 +39,9 @@ previous step.
 ## Requirements
 
 - GNU Octave 8 or later. The code uses Octave-only syntax and does not run in MATLAB.
+- Optional: **exiftool** (`apt install libimage-exiftool-perl` or
+  `brew install exiftool`). With it, saved files carry the camera, lens, date
+  and exposure from the raw file.
 - A raw decoder on the PATH, one of:
   - **LibRaw's command-line tools** (`unprocessed_raw`, `raw-identify`):
     `apt install libraw-bin` or `brew install libraw`. Preferred: knows recent
@@ -47,6 +56,7 @@ previous step.
 |---|---|
 | `raw_develop.m` | The pipeline: raw file in, sRGB image out. |
 | `raw_steps.m` | Calls `raw_develop`, keeps a preview of every step, builds the HTML page. |
+| `raw_batch.m` | Calls `raw_develop` for every file of a folder, wildcard or list. |
 | `raw_read.m` | Reads the mosaic and what the file says about it: colour pattern, black and white level, as-shot white balance, colour matrix, orientation. |
 | `raw_noise.m` | Measures the sensor noise of a frame from the frame itself. Hot-pixel removal and noise reduction both use it. |
 | `raw_dehot.m` | Hot-pixel removal: two tests plus an "is it isolated?" check. |
@@ -80,6 +90,24 @@ Everything else rests on made-up images. Not checked on real files: a picture
 actually taken in portrait orientation (both samples were shot level; the
 check above uses re-tagged copies), cameras with a per-colour black level, clipped highlights (both
 frames are dark), long exposures with many hot pixels, and Windows.
+
+## Output files and batches
+
+`'save', 'name.jpg'` (quality 92), `.png` or `.tif`. `'bits', 16` gives 16 bits
+per colour in a TIFF or PNG, for pictures that will be edited further: 8 bits
+are enough to look at, but stretching the tones of an 8-bit file later shows
+steps in skies and other smooth gradients.
+
+Saved files say that their colours are sRGB. A PNG gets that written in
+directly. JPEG and TIFF keep it in EXIF, which needs exiftool; with exiftool
+the camera, lens, date, exposure time, aperture, ISO and focal length are
+copied from the raw file too. Without it, JPEG and TIFF are left unmarked,
+which nearly all software reads as sRGB anyway.
+
+`raw_batch(source, folder, options...)` develops many files with the same
+options. The source is a folder, a wildcard or a list of names. A file that
+fails is reported and the run goes on; `'overwrite', false` skips files whose
+result is there already, so a stopped run can be picked up again.
 
 ## Orientation
 
@@ -210,12 +238,12 @@ LUTs are recognised and reported as such.
 
 ## Tests
 
-Without `samples/` the test runs its 53 checks on made-up data; with the three
-sample files it runs all 74 (two of them need `exiftool`).
+Without `samples/` the test runs its 62 checks on made-up data; with the three
+sample files it runs all 85 (four of them need `exiftool`).
 
 ```octave
 cd tests
-raw_test                 % 74 checks; uses ../samples when present
+raw_test                 % 85 checks; uses ../samples when present
 ```
 
 ```octave

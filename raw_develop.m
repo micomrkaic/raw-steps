@@ -17,7 +17,11 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 % Options (name, value; names are case-insensitive):
 %   'save'      file to write: .jpg (quality 92), .png or .tif by its extension.
 %               Without it, and when no output is asked for, <name>.jpg is
-%               written in the current folder.
+%               written in the current folder (<name>.tif for 16 bits).
+%               The file is marked as sRGB. If exiftool is installed, the
+%               camera, lens, date and exposure are copied from the raw file.
+%   'bits'      8 (default) or 16 bits per colour, for .tif and .png. 16 keeps
+%               smooth gradients through heavy editing later; a JPEG holds 8.
 %   'demosaic'  'edge' (default: full size, edge-directed) | 'bilinear' (full
 %               size, plain averaging: softer, coloured fringes on fine
 %               detail) | 'half' (each 2x2 block becomes one pixel)
@@ -50,12 +54,13 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 %               'libraw' | 'dcraw'. See raw_read.m.
 %   'verbose'   true: print one line per step (default false)
 %
-% out  : 8-bit sRGB image, upright
+% out  : sRGB image, upright; uint8, or uint16 with 'bits', 16
 % info : what was used: file, camera, decoder, cfa, bl, wl, wb (gains) and
 %        wbsrc, M (colour matrix as applied), hot (pixels replaced per test),
 %        rot (degrees turned clockwise), noise ([a b]: sensor noise variance =
 %        a * level + b, see raw_noise.m), scale (exposure divisor), size, lut,
-%        saved (file written, '' if none), and steps (name, what, time of each)
+%        saved (file written, '' if none), tagged (how it was marked), and
+%        steps (name, what, time of each)
 %
 % For raw_steps only: 'preview', a function [img, crop, state] = f(state, x, sc,
 % ismosaic, to8bit) called after every step; 'pstate', its initial state; and
@@ -379,27 +384,32 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 
   % -------------------------------------------------------------- 14 encode
   t = tic;
-  out = to8(rgb);
+  if o.bits == 16, out = to16(rgb); else, out = to8(rgb); end
   [S, pst] = step(S, pst, o, 'Output encode', sprintf(['sRGB transfer curve and quantise ' ...
-          'to 8 bits: %d x %d image ready for screen or JPEG.'], w, h), t, ...
+          'to %d bits: %d x %d image ready for %s.'], o.bits, w, h, ...
+          ifelse_str(o.bits == 16, 'further editing (TIFF or PNG)', 'screen or JPEG')), t, ...
           @() rgb, sc, false, @to8);         % preview from linear: average, then encode
 
   % ------------------------------------------------------------------ result
-  saved = '';
-  if isempty(o.save) && nargout == 0                    % nothing asked for: write a JPEG
-    [~, base] = fileparts(fname);  o.save = [base '.jpg'];
+  saved = '';  tagged = '';
+  if isempty(o.save) && nargout == 0                    % nothing asked for: write a JPEG (TIFF for 16 bits)
+    [~, base] = fileparts(fname);  o.save = [base ifelse_str(o.bits == 16, '.tif', '.jpg')];
   end
   if ~isempty(o.save)
     saved = tilde_expand(o.save);  [~, ~, ext] = fileparts(saved);
     switch lower(ext)
       case {'.jpg', '.jpeg'}, imwrite(out, saved, 'Quality', 92);
-      otherwise, imwrite(out, saved);               % .png, .tif (opts checked the extension)
+      case {'.tif', '.tiff'}, imwrite(out, saved, 'Compression', 'deflate');
+      otherwise,              imwrite(out, saved);  % .png (opts checked the extension)
     end
-    if o.verbose || nargout == 0, fprintf('   written %s  (%d x %d)\n', saved, w, h); end
+    tagged = tag_output(saved, fname, ~strcmp(info.decoder, 'tiff'));
+    if o.verbose || nargout == 0
+      fprintf('   written %s  (%d x %d, %d bits, %s)\n', saved, w, h, o.bits, tagged);
+    end
   end
   info = struct('file', fname, 'camera', info.camera, 'decoder', info.decoder, 'cfa', cfa, ...
                 'bl', bl, 'wl', wl, 'wb', g_wb, 'wbsrc', src_wb, 'M', M, 'hot', nhot, 'scale', s, ...
-                'rot', rot, 'noise', [na nb], 'size', [h w], 'lut', o.lut, 'saved', saved, ...
+                'rot', rot, 'noise', [na nb], 'size', [h w], 'lut', o.lut, 'saved', saved, 'tagged', tagged, ...
                 'steps', {rmfield(S, {'img', 'crop'})});
   if nargout == 0, clear out; end
 end
@@ -422,7 +432,7 @@ function o = opts(varargin)
   o = struct('demosaic', 'edge', 'wb', 'camera', 'hot', [3 1.25], 'hotedges', false, ...
              'nr', [1 1], 'ev', 0, 'expose', 'auto', 'contrast', 0.25, 'sharpen', [0.5 1], ...
              'lut', '', 'lutmix', 1, 'bl', [], 'wl', [], 'cfa', [], 'M', [], 'decoder', 'auto', ...
-             'rotate', 'auto', 'save', '', 'verbose', false, 'preview', [], 'pstate', [], 'onrotate', []);
+             'rotate', 'auto', 'save', '', 'bits', 8, 'verbose', false, 'preview', [], 'pstate', [], 'onrotate', []);
   if mod(numel(varargin), 2)
     error('raw_develop: options must be name, value pairs');
   end
@@ -453,11 +463,17 @@ function o = opts(varargin)
        (isnumeric(o.rotate) && isscalar(o.rotate) && any(o.rotate == [0 90 180 270])))
     error('raw_develop: ''rotate'' must be ''auto'', ''none'', 0, 90, 180 or 270');
   end
+  if ~(isnumeric(o.bits) && isscalar(o.bits) && any(o.bits == [8 16]))
+    error('raw_develop: ''bits'' must be 8 or 16');
+  end
   if ~ischar(o.save), error('raw_develop: ''save'' must be a file name'); end
   if ~isempty(o.save)                               % say so before developing, not after
     [~, ~, ext] = fileparts(o.save);
     if ~any(strcmpi(ext, {'.jpg', '.jpeg', '.png', '.tif', '.tiff'}))
       error('raw_develop: ''save'' must end in .jpg, .png or .tif, got ''%s''', o.save);
+    end
+    if o.bits == 16 && any(strcmpi(ext, {'.jpg', '.jpeg'}))
+      error('raw_develop: a JPEG holds 8 bits; for ''bits'', 16 save as .tif or .png');
     end
   end
   if isnumeric(o.wb)
@@ -709,6 +725,49 @@ function y = to8(x)                                 % linear -> 8-bit sRGB
   persistent L
   if isempty(L), L = uint8(round(255 * srgb_enc((0:65534)' / 65534))); end
   y = L(q16(x));
+end
+
+function y = to16(x)                                % linear -> 16-bit sRGB
+  persistent L
+  if isempty(L), L = uint16(round(65535 * srgb_enc((0:65534)' / 65534))); end
+  y = L(q16(x));
+end
+
+function how = tag_output(file, raw, hasmeta)
+% Say in the file that its colours are sRGB, and carry over what the camera
+% recorded about the shot. A PNG gets its sRGB and gamma chunks written here
+% (13 and 16 bytes after the header; the checksums are fixed because the
+% contents are). JPEG and TIFF keep such notes in EXIF, which needs exiftool;
+% without it they stay untagged, which nearly all software reads as sRGB.
+  how = 'untagged';  [~, ~, ext] = fileparts(file);
+  if strcmpi(ext, '.png')
+    f = fopen(file, 'r');  d = fread(f, Inf, 'uint8=>uint8')';  fclose(f);
+    if isempty(strfind(char(d(1:min(end, 4096))), 'sRGB'))      % not there yet
+      c = uint8([0 0 0 1, 'sRGB', 0, 174 206 28 233, ...        % rendering intent 0 (perceptual)
+                 0 0 0 4, 'gAMA', 0 0 177 143, 11 252 97 5]);   % gamma 1/2.2 for readers that ignore sRGB
+      f = fopen(file, 'w');  fwrite(f, [d(1:33), c, d(34:end)], 'uint8');  fclose(f);
+    end
+    how = 'tagged sRGB';
+  end
+  if ~have_cmd('exiftool'), return; end
+  cmd = 'exiftool -q -q -overwrite_original -n -ColorSpace=1';
+  if hasmeta                                        % named tags only: not the raw file's orientation
+    cmd = [cmd ' -TagsFromFile ' shq(raw) ' -Make -Model -LensModel -DateTimeOriginal -CreateDate' ...
+               ' -ExposureTime -FNumber -ISO -FocalLength'];    % (the picture is upright already)
+  end
+  if system([cmd ' ' shq(file) ifelse_str(ispc(), ' >nul 2>&1', ' >/dev/null 2>&1')]) == 0
+    how = ['tagged sRGB' ifelse_str(hasmeta, ', camera data copied', '')];
+  end
+end
+
+function ok = have_cmd(cmd)                         % is a program on the PATH?
+  if ispc(), [st, ~] = system(sprintf('where %s >nul 2>&1', cmd));
+  else,      [st, ~] = system(sprintf('command -v %s >/dev/null 2>&1', cmd)); end
+  ok = st == 0;
+end
+
+function q = shq(s)                                 % quote a path for the system shell
+  if ispc(), q = ['"' s '"']; else, q = ['''' strrep(s, '''', '''\''''') '''']; end
 end
 
 function L = tone_lut(a)                            % S-curve in sRGB space, linear in/out
