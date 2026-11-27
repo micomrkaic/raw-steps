@@ -12,8 +12,8 @@ function [out, S] = raw_steps(fname, varargin)
 % preview of every step. All of raw_develop's options work here and mean the
 % same ('wb', 'hot', 'nr', 'ev', 'contrast', 'sharpen', 'lut', 'lutmix', ...:
 % see  help raw_develop). One default differs: raw_steps demosaics at half size
-% ('demosaic', 'half') to keep the previews quick; pass 'demosaic', 'bilinear'
-% for full size.
+% ('demosaic', 'half') to keep the previews quick; pass 'demosaic', 'edge' (or
+% 'bilinear') for full size.
 %
 % Raw input (NEF, ORF, ... any Bayer raw) is read by raw_read.m, through
 % LibRaw's command-line tools or, if those are not installed, dcraw. The image
@@ -63,7 +63,7 @@ function [out, S] = raw_steps(fname, varargin)
     error('raw_steps: ''roi'' must be [row col height width]');
   end
   o.msz = [];                                           % sensor size, set at the first preview
-  o.sc0 = 1 + ~(ischar(demosaic) && strcmpi(demosaic, 'bilinear'));   % sensor px per output px
+  o.sc0 = 1 + (ischar(demosaic) && strcmpi(demosaic, 'half'));   % sensor px per output px
 
   [out, ~, S, o] = raw_develop(fname, 'demosaic', 'half', rest{:}, ...
                                'verbose', true, 'preview', @prev, 'pstate', o);

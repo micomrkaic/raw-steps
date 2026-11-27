@@ -11,15 +11,16 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 % of every step): decode, black level, normalise, hot pixels, white balance,
 % highlights, demosaic, noise reduction, colour matrix, exposure and tone,
 % film LUT, sharpen, output. The same options give the same image, with one
-% difference in the defaults: raw_develop demosaics at full size ('bilinear'),
+% difference in the defaults: raw_develop demosaics at full size ('edge'),
 % raw_steps at half size ('half') to keep its previews quick.
 %
 % Options (name, value; names are case-insensitive):
 %   'save'      file to write: .jpg (quality 92), .png or .tif by its extension.
 %               Without it, and when no output is asked for, <name>.jpg is
 %               written in the current folder.
-%   'demosaic'  'bilinear' (default: full size) | 'half' (each 2x2 block becomes
-%               one pixel)
+%   'demosaic'  'edge' (default: full size, edge-directed) | 'bilinear' (full
+%               size, plain averaging: softer, coloured fringes on fine
+%               detail) | 'half' (each 2x2 block becomes one pixel)
 %   'wb'        'camera' (default: as shot, from the file) | 'grey' (grey world) | [gR gG gB]
 %   'hot'       hot-pixel thresholds [ratio ratio2], or just ratio; 0 = off
 %               (default [3 1.25]). See raw_dehot.m.
@@ -199,9 +200,15 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 
   % -------------------------------------------------------------- 8 demosaic
   t = tic;
-  if strcmpi(o.demosaic, 'bilinear')
+  if strcmpi(o.demosaic, 'edge')
+    rgb = demosaic_edge(m, cR, cG, cB);  sc = 1;
+    how = ['Edge-directed: green is filled in along the direction in which the picture ' ...
+           'changes least, with fine detail borrowed from the red or blue pixel underneath; ' ...
+           'red and blue then follow green.'];
+  elseif strcmpi(o.demosaic, 'bilinear')
     rgb = demosaic_bilinear(m, cR, cG, cB);  sc = 1;
-    how = 'Bilinear interpolation of the two missing colours at every pixel.';
+    how = ['Bilinear: each missing colour is the average of its nearest neighbours of that ' ...
+           'colour. Simple, soft, and prone to coloured fringes on fine detail.'];
   else
     rgb = superpixel(m, cfa);  sc = 2;
     how = sprintf('Each 2x2 %s block becomes one RGB pixel (half resolution).', cfa);
@@ -372,7 +379,7 @@ function [S, pst] = step(S, pst, o, name, what, t, x, sc, ismosaic, fn)
 end
 
 function o = opts(varargin)
-  o = struct('demosaic', 'bilinear', 'wb', 'camera', 'hot', [3 1.25], 'hotedges', false, ...
+  o = struct('demosaic', 'edge', 'wb', 'camera', 'hot', [3 1.25], 'hotedges', false, ...
              'nr', [3 0], 'ev', 0, 'expose', 'auto', 'contrast', 0.25, 'sharpen', [0.5 1], ...
              'lut', '', 'lutmix', 1, 'bl', [], 'wl', [], 'cfa', [], 'M', [], 'decoder', 'auto', ...
              'save', '', 'verbose', false, 'preview', [], 'pstate', []);
@@ -395,8 +402,8 @@ function o = opts(varargin)
   if o.hot(1) > 0 && (o.hot(1) <= 1 || (o.hot(2) > 0 && (o.hot(2) <= 1 || o.hot(2) > o.hot(1))))
     error('raw_develop: ''hot'' ratios must be above 1, and ratio2 no larger than ratio');
   end
-  if ~(ischar(o.demosaic) && any(strcmpi(o.demosaic, {'half', 'bilinear'})))
-    error('raw_develop: ''demosaic'' must be ''half'' or ''bilinear''');
+  if ~(ischar(o.demosaic) && any(strcmpi(o.demosaic, {'edge', 'bilinear', 'half'})))
+    error('raw_develop: ''demosaic'' must be ''edge'', ''bilinear'' or ''half''');
   end
   if ~ischar(o.save), error('raw_develop: ''save'' must be a file name'); end
   if ~isempty(o.save)                               % say so before developing, not after
@@ -444,6 +451,50 @@ function rgb = demosaic_bilinear(m, cR, cG, cB)
   m  = m(ri, ci);
   rgb = cat(3, conv2(m .* cR(ri, ci), kRB, 'valid'), conv2(m .* cG(ri, ci), kG, 'valid'), ...
                conv2(m .* cB(ri, ci), kRB, 'valid'));
+end
+
+function rgb = demosaic_edge(m, cR, cG, cB)
+% Edge-directed demosaic (Hamilton and Adams' method, with soft direction
+% weights and a clamp).
+% Green, at every red or blue pixel:
+%   - two estimates, one from the left and right green neighbours, one from
+%     those above and below. Each is their average plus a correction from the
+%     pixel's own colour: if red (or blue) here is higher than 2 pixels away on
+%     both sides, green is very likely higher here too. That correction is
+%     what restores fine detail; plain averaging throws it away.
+%   - each estimate is kept between its two real green neighbours, so noise
+%     and edges where the colours move in opposite directions cannot push it
+%     outside what was measured;
+%   - the two are mixed by how much the picture changes in each direction
+%     (measured over 3 x 3 pixels, to be steady in noise): along an edge the
+%     change is small and that estimate takes over, so edges are not blurred
+%     across.
+% Red and blue: the differences red - green and blue - green change slowly
+% across a picture, so they are interpolated by plain averaging and green is
+% added back.
+  [h, w] = size(m);
+  ri = [3 2, 1:h, h-1 h-2];  ci = [3 2, 1:w, w-1 w-2];    % pad by 2 with same-colour sites
+  m = m(ri, ci);  R = cR(ri, ci);  G = cG(ri, ci);  B = cB(ri, ci);
+  i = 3:h+2;  j = 3:w+2;                             % the real frame inside the padding
+  c  = m(i, j);
+  l1 = m(i, j-1);  r1 = m(i, j+1);  u1 = m(i-1, j);  d1 = m(i+1, j);
+  lapH = 2 * c - m(i, j-2) - m(i, j+2);  lapV = 2 * c - m(i-2, j) - m(i+2, j);
+  gH = min(max((l1 + r1) / 2 + lapH / 4, min(l1, r1)), max(l1, r1));
+  gV = min(max((u1 + d1) / 2 + lapV / 4, min(u1, d1)), max(u1, d1));
+  k3 = ones(3, 1, 'single');
+  wH = 1 ./ (conv2(k3, k3', abs(l1 - r1) + abs(lapH), 'same') .^ 2 + 1e-6);
+  wV = 1 ./ (conv2(k3, k3', abs(u1 - d1) + abs(lapV), 'same') .^ 2 + 1e-6);
+  clear l1 r1 u1 d1 lapH lapV;
+  g = (wH .* gH + wV .* gV) ./ (wH + wV);
+  clear gH gV wH wV;
+  Gi = G(i, j);  g(Gi) = c(Gi);                      % measured green stays as measured
+  % red and blue from their differences to green
+  gp = g(ri, ci);                                    % green, padded like m
+  kRB = single([1 2 1; 2 4 2; 1 2 1] / 4);
+  dr = conv2((m - gp) .* R, kRB, 'same');  db = conv2((m - gp) .* B, kRB, 'same');
+  r = g + dr(i, j);  b = g + db(i, j);
+  Ri = R(i, j);  r(Ri) = c(Ri);  Bi = B(i, j);  b(Bi) = c(Bi);
+  rgb = cat(3, r, g, b);
 end
 
 function y = gblur(x, sigma)                        % separable, edge-normalised

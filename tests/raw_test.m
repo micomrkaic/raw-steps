@@ -81,6 +81,22 @@ function ok = raw_test()
     check('  no output asked for: writes <name>.jpg', exist('syn.jpg', 'file') == 2);
     check('  bad save extension is refused before developing', ~isempty(strfind(err_of(@() raw_develop(A{:}, 'save', 'o.bmp')), 'must end in')));
     check('  display options belong to raw_steps', ~isempty(strfind(err_of(@() raw_develop(A{:}, 'mode', 'grid')), 'unknown option')));
+    % demosaic modes, on a sharp grey pattern whose true image is known
+    zp = single(0.5 + 0.4 * cos((X .^ 2 + Y .^ 2) / 900));  imwrite(uint16(zp * 16383), 'zp.tif');
+    Z = {'zp.tif', 'cfa', 'RGGB', 'bl', 0, 'wl', 16383, 'M', eye(3), 'wb', [1 1 1], 'hot', 0, 'nr', [0 0], ...
+         'sharpen', [0 1], 'contrast', 0, 'expose', 'sensor'};
+    tru = 255 * (double(zp) .* (double(zp) > 0.0031308)) .^ (1 / 2.4) * 1.055 - 0.055 * 255;   % sRGB encoding
+    er = @(x) sqrt(mean((mean(double(x(9:end-8, 9:end-8, :)), 3) - tru(9:end-8, 9:end-8))(:) .^ 2));
+    ze = raw_develop(Z{:});  zb = raw_develop(Z{:}, 'demosaic', 'bilinear');  zh = raw_develop(Z{:}, 'demosaic', 'half');
+    check('demosaic: edge is the default and gives a full-size image', isequal(size(ze), [600 800 3]) && isequal(size(zh), [300 400 3]));
+    check(sprintf('demosaic: on sharp detail edge is far closer to the truth than bilinear (error %.1f vs %.1f levels)', er(ze), er(zb)), er(ze) < 0.5 * er(zb));
+    sat = @(x) mean(max(double(x), [], 3)(:) - min(double(x), [], 3)(:));
+    check(sprintf('demosaic: a grey subject stays grey (false colour %.1f vs %.1f levels)', sat(ze), sat(zb)), sat(ze) < 0.5 * sat(zb));
+    imwrite(uint16(zp(2:end-1, :) * 16383), 'zq.tif');  zg = raw_develop('zq.tif', Z{2:end}, 'cfa', 'GBRG');
+    check('demosaic: other colour patterns work (GBRG)', isequal(size(zg), [598 800 3]) && sat(zg) < 0.5 * sat(zb));
+    [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'demosaic', 'edge'));
+    check('raw_steps with edge demosaic: full-size output, detail crop at full size', isequal(size(o), [600 800 3]) && isequal(size(S(end).crop), [256 384 3]) && ~isempty(strfind(S(8).what, 'Edge-directed')));
+    check('unknown demosaic mode is refused', ~isempty(strfind(err_of(@() raw_develop(A{:}, 'demosaic', 'ahd')), '''demosaic'' must be')));
     check('unknown option is refused', ~isempty(strfind(err_of(@() raw_steps(A{:}, 'foo', 1)), 'unknown option')));
     check('bad white balance is refused', ~isempty(strfind(err_of(@() raw_steps(A{:}, 'wb', 'auto')), '''wb'' must be')));
     check('bad hot-pixel ratios are refused', ~isempty(strfind(err_of(@() raw_steps(A{:}, 'hot', [3 5])), 'ratios')));

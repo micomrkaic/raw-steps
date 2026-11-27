@@ -23,7 +23,7 @@ help raw_steps          % the display options
 ```
 
 The same options give the same image from both. One default differs:
-`raw_develop` demosaics at full size (`'bilinear'`), `raw_steps` at half size
+`raw_develop` demosaics at full size (`'edge'`), `raw_steps` at half size
 (`'half'`) to keep its previews quick.
 
 `raw_steps` writes its page to `<name>_steps/index.html` in the current folder.
@@ -75,6 +75,37 @@ Everything else rests on made-up images. Not checked on real files: portrait
 orientation, cameras with a per-colour black level, clipped highlights (both
 frames are dark), long exposures with many hot pixels, and Windows.
 
+## Demosaicing
+
+Each sensor pixel records one colour; demosaicing fills in the other two.
+`'demosaic'` chooses how:
+
+| Mode | What it does | Result |
+|---|---|---|
+| `'edge'` | Green is filled in along the direction in which the picture changes least, with fine detail borrowed from the red or blue pixel underneath; red and blue then follow green (Hamilton and Adams' method, with soft direction weights and a clamp). | Full size. Default of `raw_develop`. |
+| `'bilinear'` | Each missing colour is the average of its nearest neighbours of that colour. | Full size, softer, coloured fringes on fine detail. |
+| `'half'` | Each 2x2 block becomes one pixel; nothing is interpolated. | Half size, fast. Default of `raw_steps`. |
+
+Measured against a known answer (PSNR in dB, higher is better):
+
+| Test | `'bilinear'` | `'edge'` |
+|---|---|---|
+| Sharp grey slanted edges | 34.4 | 48.7 |
+| Fine grey texture | 21.4 | 25.6 |
+| OM-5 frame reduced to quarter size (sharp, clean) | 33.9 | 37.4 |
+| OM-5 frame at half size | 35.1 | 35.6 |
+| D610 frame at half size (ISO 3200, soft) | 32.0 | 31.8 |
+| Sharp edges between red and cyan | 35.1 | 32.5 |
+
+So `'edge'` is a clear gain on sharp, clean pictures and none on soft, noisy
+ones. Two things to know:
+
+- **It shows more grain at high ISO.** Bilinear's averaging hides noise; on the
+  ISO 3200 sample, grain in a smooth patch goes from 8.0 to 9.2 levels. A little
+  luma noise reduction, `'nr', [3 0.8]`, brings it to 7.6.
+- **It is worse where colours move in opposite directions**, such as a red
+  object against cyan, because it assumes the colours rise and fall together.
+
 ## Hot pixels
 
 `'hot', [ratio ratio2]`, default `[3 1.25]`; `'hot', 0` turns the step off.
@@ -117,12 +148,12 @@ LUTs are recognised and reported as such.
 
 ## Tests
 
-Without `samples/` the test runs its 32 checks on made-up data; with the three
-sample files it runs all 47.
+Without `samples/` the test runs its 38 checks on made-up data; with the three
+sample files it runs all 53.
 
 ```octave
 cd tests
-raw_test                 % 47 checks; uses ../samples when present
+raw_test                 % 53 checks; uses ../samples when present
 ```
 
 ```octave
