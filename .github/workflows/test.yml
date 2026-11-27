@@ -1,0 +1,24 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  octave:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Octave, the raw decoders and exiftool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends octave libraw-bin dcraw libimage-exiftool-perl
+      - name: Versions
+        run: |
+          octave-cli --version | head -1
+          raw-identify 2>&1 | head -1 || true
+      - name: Regression test (the checks that need no sample files)
+        run: |
+          cd tests
+          octave-cli --eval "ok = raw_test(); exit(~ok)"

@@ -248,6 +248,9 @@ LUT the two differ by half a level on average, 8 at most.
 
 ## Tests
 
+GitHub runs the test on every push (`.github/workflows/test.yml`), on Ubuntu
+24.04 with Octave 8.4, without the sample files.
+
 Without `samples/` the test runs its 65 checks on made-up data; with the three
 sample files it runs all 88 (four of them need `exiftool`).
 
