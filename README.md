@@ -60,7 +60,7 @@ previous step.
 | `raw_read.m` | Reads the mosaic and what the file says about it: colour pattern, black and white level, as-shot white balance, colour matrix, orientation. |
 | `raw_noise.m` | Measures the sensor noise of a frame from the frame itself. Hot-pixel removal and noise reduction both use it. |
 | `raw_dehot.m` | Hot-pixel removal: two tests plus an "is it isolated?" check. |
-| `raw_dehot_edges.m` | Experimental extension for hot pixels right beside edges. Off by default, see below. |
+| `experimental/raw_dehot_edges.m` | Extension of `raw_dehot` for hot pixels right beside edges. Kept out of the main folder: nothing uses it unless you ask, see below. |
 | `tests/raw_test.m` | Regression test, about two minutes. |
 | `tests/luts/` | Two made-up example LUTs. |
 | `tests/hotbench/` | Simulated frames for scoring hot-pixel detectors. |
@@ -214,12 +214,14 @@ Known limits:
 - Two hot pixels touching each other are both left alone.
 - In the outermost 4 rows and columns only the first test runs.
 
-`'hotedges', true` switches to `raw_dehot_edges.m`, which adds about 300 lines of
-tests for the first of those limits. On simulated frames it finds clearly more
+`'hotedges', true` switches to `experimental/raw_dehot_edges.m`, which adds about
+300 lines of tests for the first of those limits. On simulated frames it finds clearly more
 hot pixels beside edges, at the price of removing a few more coloured point
 lights. On the two real files it changes the same pixels as the default apart
 from the eight in the ORF's last row, which only the default reaches. So there
-is no real-data evidence yet that it is worth its complexity. If you tune either
+is no real-data evidence yet that it is worth its complexity, and it sits in
+`experimental/` until a real frame shows otherwise: a long exposure with many
+hot pixels would be the test. If you tune either
 detector, use real files first and `tests/hotbench` second: the simulated bench
 was useful for catching blunders and misleading whenever it stood in for real
 photographs.

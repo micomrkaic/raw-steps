@@ -7,7 +7,7 @@ function ok = raw_test()
 % Nikon D610, PB200163.ORF from an OM System OM-5); everything else is made up
 % on the spot. Takes about two minutes.
 
-  here = fileparts(mfilename('fullpath'));  addpath(fullfile(here, '..'));
+  here = fileparts(mfilename('fullpath'));  addpath(fullfile(here, '..'));  p0 = path();
   ws = warning();  warning('off', 'all');  od = pwd;
   tmp = tempname();  mkdir(tmp);  cd(tmp);
   nfail = 0;
@@ -42,7 +42,8 @@ function ok = raw_test()
     check('hot pixels on a bright background: found by the second test, not by the first alone', n(2) > 0.9 * numel(idx) && sum(n0) == 0, sprintf('%d of %d, first test alone %d', n(2), numel(idx), sum(n0)));
     mt = noisy(0.1 * cfa);  mt(idx) = mt(idx) + 0.5;  [a, n] = raw_dehot(mt, 3, 0);  check('first test only: bright ones on a dark frame found', sum(n) > 0.97 * numel(idx));
     [a, n] = raw_dehot(zeros(40, 60, 'single'));  check('black frame, tiny frame', sum(n) == 0 && isequal(size(raw_dehot(ones(2, 2, 'single'))), [2 2]));
-    [a, n3] = raw_dehot_edges(mh, 3, 1.25);  check('raw_dehot_edges finds them too', mean(a(idx) ~= mh(idx)) > 0.97 && numel(n3) == 3);
+    addpath(fullfile(here, '..', 'experimental'));
+    [a, n3] = raw_dehot_edges(mh, 3, 1.25);  check('experimental/raw_dehot_edges finds them too', mean(a(idx) ~= mh(idx)) > 0.97 && numel(n3) == 3);
 
     % -------------------------------------------------- pipeline, TIFF input
     printf('raw_steps on a made-up mosaic (TIFF input)\n');
@@ -76,8 +77,9 @@ function ok = raw_test()
     check(sprintf('  on a real look the two ways agree closely but not exactly (%.2f levels on average, %d at most)', mean(abs(w1 - w2)(:)), max(abs(w1 - w2)(:))), ...
           mean(abs(w1 - w2)(:)) < 1 && max(abs(w1 - w2)(:)) < 12 && ~isequal(w1, w2) && mean(abs(w1 - double(o1))(:)) > 3);
     check('  unknown interpolation is refused', ~isempty(strfind(err_of(@() raw_develop(A{:}, 'lut', 'id.cube', 'lutinterp', 'cubic')), '''lutinterp'' must be')));
+    path(p0);                                                     % as a user has it: experimental/ not on the path
     [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'hotedges', true));
-    check('hotedges option runs and reports three counts', ~isempty(strfind(what(S, 'Hot pixels'), 'beside edges')));
+    check('hotedges option finds experimental/raw_dehot_edges.m by itself and reports three counts', ~isempty(strfind(what(S, 'Hot pixels'), 'beside edges')));
     % raw_develop: the same image without the previews
     [d1, I1] = raw_develop(A{:}, 'demosaic', 'half');  [o1h, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none'));
     check('raw_develop gives the same image as raw_steps for the same options', isequal(d1, o1h));
@@ -224,7 +226,7 @@ function ok = raw_test()
             isequal(size(o), [K{k, 3} / 2, 3]) && all(mc > 60 & mc < 200) && max(mc) / min(mc) < 1.6, mat2str(round(mc)));
     end
   unwind_protect_cleanup
-    cd(od);  confirm_recursive_rmdir(false, 'local');  rmdir(tmp, 's');  warning(ws);
+    cd(od);  confirm_recursive_rmdir(false, 'local');  rmdir(tmp, 's');  warning(ws);  path(p0);
   end_unwind_protect
   ok = nfail == 0;
   if ok, printf('ALL PASSED\n'); else, printf('%d CHECK(S) FAILED\n', nfail); end

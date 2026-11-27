@@ -9,6 +9,7 @@ function R = hotbench_run(newfn, oldfn, sel)
 % changed (all false fixes), for 'det' cases the share of planted hot pixels
 % found and the mean repair error. sel: regular expression on case names.
   addpath(fullfile(fileparts(mfilename('fullpath')), '..', '..'));
+  addpath(fullfile(fileparts(mfilename('fullpath')), '..', '..', 'experimental'));
   if nargin < 2 || isempty(oldfn), oldfn = @(m) raw_dehot(m, 3, 1.25); end
   if nargin < 3, sel = '.'; end
   if ~exist('bench.mat', 'file'), error('hotbench_run: run hotbench_gen first (bench.mat not found in %s)', pwd); end

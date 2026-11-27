@@ -28,7 +28,7 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 %   'wb'        'camera' (default: as shot, from the file) | 'grey' (grey world) | [gR gG gB]
 %   'hot'       hot-pixel thresholds [ratio ratio2], or just ratio; 0 = off
 %               (default [3 1.25]). See raw_dehot.m.
-%   'hotedges'  true: use raw_dehot_edges.m, an experimental version with
+%   'hotedges'  true: use experimental/raw_dehot_edges.m, a version with
 %               extra tests for hot pixels right beside edges (default false)
 %   'nr'        noise reduction strength [colour brightness], or one number for
 %               both (default [1 1]); 0 = off. The sensor noise is measured in
@@ -189,7 +189,13 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
   % ------------------------------------------------------------ 5 hot pixels
   t = tic;  nhot = 0;
   if o.hot(1) > 0 && o.hotedges
-    [m, nhot] = raw_dehot_edges(m, o.hot(1), o.hot(2));          % experimental, see that file
+    if exist('raw_dehot_edges', 'file') ~= 2            % lives in experimental/, off the usual path
+      addpath(fullfile(fileparts(mfilename('fullpath')), 'experimental'));
+    end
+    if exist('raw_dehot_edges', 'file') ~= 2
+      error('raw_develop: ''hotedges'' needs experimental/raw_dehot_edges.m beside raw_develop.m');
+    end
+    [m, nhot] = raw_dehot_edges(m, o.hot(1), o.hot(2));
   elseif o.hot(1) > 0
     [m, nhot] = raw_dehot(m, o.hot(1), o.hot(2));
   end

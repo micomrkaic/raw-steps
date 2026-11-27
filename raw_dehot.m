@@ -33,7 +33,7 @@ function [m, n] = raw_dehot(m, ratio, ratio2)
 %   - hot pixels right beside a sharp edge are often missed: about 60% found
 %     just outside the edge's blur zone, 15-90% on its bright side depending
 %     on angle and curvature, almost none inside the blur zone on the dark
-%     side (see raw_dehot_edges.m, an experimental extension for those);
+%     side (see experimental/raw_dehot_edges.m, an extension for those);
 %   - in the outermost 4 sensor rows and columns only test 1 runs, without
 %     the isolation check (there is no room for it);
 %   - a tiny, strongly coloured detail that changes only one colour channel
