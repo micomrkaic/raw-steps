@@ -19,6 +19,8 @@ function [out, S] = raw_steps(fname, varargin)
 % LibRaw's command-line tools or, if those are not installed, dcraw. The frame
 % is turned upright as the camera recorded, as a step of its own right after
 % decoding ('rotate', 'none' keeps sensor orientation).
+% Lens corrections ('lens', default 'auto') need the lensfun database and
+% mostly exiftool; without them those steps say so and change nothing.
 % TIFF input: a mosaic made with  dcraw -D -4 -T -t 0. Pass 'bl', 'wl', 'cfa'
 % and optionally 'M', 'wb'.
 %

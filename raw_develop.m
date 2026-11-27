@@ -9,7 +9,7 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 %
 % The same pipeline as raw_steps (which calls this function and adds a preview
 % of every step): decode, orientation, black level, normalise, hot pixels, white balance,
-% highlights, demosaic, noise reduction, colour matrix, exposure and tone,
+% highlights, colour fringes, demosaic, noise reduction, lens, colour matrix, exposure and tone,
 % film LUT, sharpen, output. The same options give the same image, with one
 % difference in the defaults: raw_develop demosaics at full size ('edge'),
 % raw_steps at half size ('half') to keep its previews quick.
@@ -40,6 +40,14 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 %               the frame itself; 1 smooths what that noise explains and keeps
 %               what stands above it, so the same setting suits ISO 100 and
 %               ISO 6400. Try [1 0.5] to keep some grain.
+%   'lens'      'auto' (default: correct vignetting, distortion and colour fringes
+%               if the file names its lens and the lensfun database has it;
+%               otherwise the step says why not and changes nothing) | 'off' |
+%               a lens name from the database, to choose the profile yourself.
+%               See raw_lens.m. Naming lenses mostly needs exiftool.
+%   'lensdb'    folder with lensfun's .xml files, if not in a usual place
+%   'focal', 'aperture'   focal length in mm and f-number, if the file does not
+%               record them (a manual lens) or records them wrongly
 %   'expose'    'auto' (default: 99.5th percentile of the brightest channel
 %               -> white) | 'sensor' (sensor saturation -> white, so 'ev'
 %               is absolute, not relative to the scene)
@@ -67,7 +75,8 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 %        wbsrc, M (colour matrix as applied), hot (pixels replaced per test),
 %        rot (degrees turned clockwise), noise ([a b]: sensor noise variance =
 %        a * level + b, see raw_noise.m), scale (exposure divisor), size, lut,
-%        saved (file written, '' if none), tagged (how it was marked), and
+%        saved (file written, '' if none), tagged (how it was marked), lens
+%        (profile used and what was corrected, see raw_lens.m), and
 %        steps (name, what, time of each)
 %
 % For raw_steps only: 'preview', a function [img, crop, state] = f(state, x, sc,
@@ -105,6 +114,8 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
               strjoin(miss, '\n   '));
     end
   end
+  if ~isempty(o.focal),    info.shot.focal = o.focal; end
+  if ~isempty(o.aperture), info.shot.aperture = o.aperture; end
   for k = {'wl', 'cfa', 'M'}                            % user overrides
     if ~isempty(o.(k{1})), info.(k{1}) = o.(k{1}); end
   end
@@ -267,6 +278,34 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
   [S, pst] = step(S, pst, o, 'Highlights', what, t, @() m / hc, 1, true, view_lin);
   m = m / hc;                                           % 1 = the level at which the first colour clips
 
+  % ------------------------------------------------------- 7b colour fringes
+  % The lens draws red and blue a little larger or smaller than green. Put
+  % right here, on the mosaic: the demosaic that follows builds the fine detail
+  % of red and blue from green, which only works if they are in register.
+  t = tic;
+  lensP = struct('applied', false, 'why', 'turned off', 'name', '', 'did', {{}}, 'tca', [], 'vig', [], 'dist', []);
+  if ~strcmpi(o.lens, 'off')
+    if strcmp(info.decoder, 'tiff') && strcmpi(o.lens, 'auto')
+      lensP.why = 'TIFF input says nothing about the lens';
+    else
+      [~, lensP] = raw_lens([], info.shot, o.lens, o.lensdb);
+      if ~lensP.applied && ~strcmpi(o.lens, 'auto')
+        error('raw_develop: lens corrections asked for but not possible: %s', lensP.why);
+      end
+    end
+  end
+  if lensP.applied && ~isempty(lensP.tca)
+    [m, lensP] = raw_lens(m, lensP, '', '', cfa);
+    [S, pst] = step(S, pst, o, 'Colour fringes', sprintf(['The lens draws red and blue slightly larger or smaller ' ...
+            'than green, which shows as coloured edges towards the corners. Lensfun profile "%s" at %g mm: %s, ' ...
+            'each in its own colour plane.'], lensP.name, info.shot.focal, lensP.did{end}), t, @() m, 1, true, view_lin);
+  else
+    if strcmpi(o.lens, 'off'), what = 'Lens corrections are off (''lens'', ''off''): no change.';
+    elseif lensP.applied,      what = sprintf('The profile "%s" has no data on colour fringes: no change.', lensP.name);
+    else,                      what = sprintf('Colour fringes not corrected: %s.', lensP.why); end
+    [S, pst] = step(S, pst, o, 'Colour fringes', what, t, [], 1, true, []);
+  end
+
   % -------------------------------------------------------------- 8 demosaic
   t = tic;
   rgb = demosaic(m, cfa, o.demosaic);  sc = 1 + strcmpi(o.demosaic, 'half');
@@ -298,6 +337,23 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
                     'that stand above the noise are kept.'], how, o.nr);
   end
   [S, pst] = step(S, pst, o, 'Noise reduction', what, t, @() rgb, sc, false, view_lin);
+
+  % -------------------------------------------------------------- 9b lens
+  % Here, in linear light and before exposure is set: darkened corners are a
+  % property of the light that reached the sensor. After noise reduction, so
+  % that the noise is still as the sensor made it when it is measured against.
+  t = tic;
+  if lensP.applied && (~isempty(lensP.vig) || ~isempty(lensP.dist))
+    nd = numel(lensP.did);  [rgb, lensP] = raw_lens(rgb, lensP);
+    [S, pst] = step(S, pst, o, 'Lens', sprintf(['Correct what the lens did, with the lensfun profile "%s" ' ...
+            'at %g mm, f/%g: %s. Resampled once (bilinear).'], lensP.name, info.shot.focal, info.shot.aperture, ...
+            strjoin(lensP.did(nd + 1:end), '; ')), t, @() rgb, sc, false, view_lin);
+  else
+    if strcmpi(o.lens, 'off'), what = 'Lens corrections are off (''lens'', ''off''): no change.';
+    elseif lensP.applied,      what = sprintf('The profile "%s" has no vignetting or distortion data: no change.', lensP.name);
+    else,                      what = sprintf('Vignetting and distortion not corrected: %s.', lensP.why); end
+    [S, pst] = step(S, pst, o, 'Lens', what, t, [], 1, false, []);
+  end
 
   % ---------------------------------------------------------- 10 colour matrix
   t = tic;
@@ -388,11 +444,6 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
             @() rgb, sc, false, @to8);
   end
 
-  % --------------------------------------------------------- 12 lens geometry
-  t = tic;
-  [S, pst] = step(S, pst, o, 'Lens geometry', ['Distortion / lateral CA correction needs a ' ...
-          'lens profile (lensfun): skipped, no change.'], t, [], 1, false, []);
-
   % ------------------------------------------------------------- 13 sharpen
   t = tic;
   if o.sharpen(1) > 0
@@ -436,7 +487,7 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
   end
   info = struct('file', fname, 'camera', info.camera, 'decoder', info.decoder, 'cfa', cfa, ...
                 'bl', bl, 'wl', wl, 'wb', g_wb, 'wbsrc', src_wb, 'M', M, 'hot', nhot, 'scale', s, ...
-                'rot', rot, 'noise', [na nb], 'size', [h w], 'lut', o.lut, 'saved', saved, 'tagged', tagged, ...
+                'rot', rot, 'noise', [na nb], 'size', [h w], 'lut', o.lut, 'saved', saved, 'tagged', tagged, 'lens', lensP, ...
                 'steps', {rmfield(S, {'img', 'crop'})});
   if nargout == 0, clear out; end
 end
@@ -458,7 +509,7 @@ end
 function o = opts(varargin)
   o = struct('demosaic', 'edge', 'wb', 'camera', 'hot', [3 1.25], 'hotedges', false, ...
              'highlights', 'recover', 'nr', [1 1], 'ev', 0, 'expose', 'auto', 'contrast', 0.25, 'sharpen', [0.5 1], ...
-             'lut', '', 'lutmix', 1, 'lutinterp', 'trilinear', 'bl', [], 'wl', [], 'cfa', [], 'M', [], 'decoder', 'auto', ...
+             'lens', 'auto', 'lensdb', '', 'focal', [], 'aperture', [], 'lut', '', 'lutmix', 1, 'lutinterp', 'trilinear', 'bl', [], 'wl', [], 'cfa', [], 'M', [], 'decoder', 'auto', ...
              'rotate', 'auto', 'save', '', 'bits', 8, 'verbose', false, 'preview', [], 'pstate', [], 'onrotate', []);
   if mod(numel(varargin), 2)
     error('raw_develop: options must be name, value pairs');
@@ -489,6 +540,15 @@ function o = opts(varargin)
   if ~((ischar(o.rotate) && any(strcmpi(o.rotate, {'auto', 'none'}))) || ...
        (isnumeric(o.rotate) && isscalar(o.rotate) && any(o.rotate == [0 90 180 270])))
     error('raw_develop: ''rotate'' must be ''auto'', ''none'', 0, 90, 180 or 270');
+  end
+  for k = {'focal', 'aperture'}
+    v = o.(k{1});
+    if ~(isempty(v) || (isnumeric(v) && isscalar(v) && isfinite(v) && v > 0))
+      error('raw_develop: ''%s'' must be a positive number', k{1});
+    end
+  end
+  if ~(ischar(o.lens) && ~isempty(o.lens) && ischar(o.lensdb))
+    error('raw_develop: ''lens'' must be ''auto'', ''off'' or the name of a lens; ''lensdb'' a folder');
   end
   if ~(ischar(o.highlights) && any(strcmpi(o.highlights, {'recover', 'clip'})))
     error('raw_develop: ''highlights'' must be ''recover'' or ''clip''');

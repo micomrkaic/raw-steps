@@ -17,6 +17,11 @@ function [m, info] = raw_read(fname, decoder)
 %   M        3x3 camera RGB -> linear sRGB, applied after white balance, [] if none
 %   rot      degrees to turn the frame clockwise to make it upright (0, 90, 180
 %            or 270), as the camera recorded; [] if not known (dcraw, TIFF)
+%   shot     what the file says about the lens and the exposure, for lens
+%            corrections (raw_lens.m): lens (names, cell array), focal (mm),
+%            aperture (f-number), distance (focus, m), make, model, crop
+%            (crop factor); each empty if not known. exiftool, if installed,
+%            fills in what the decoder does not report.
 %   note     where bl, wl, mul and M came from (one line each)
 %
 % Decoders:
@@ -38,7 +43,8 @@ function [m, info] = raw_read(fname, decoder)
     m = imread(fname);
     if ndims(m) > 2, error('raw_read: %s is not a single-channel mosaic', fname); end
     info = struct('decoder', 'tiff', 'camera', '', 'cfa', 'RGGB', 'bl', 0, 'blc', [0 0 0 0], ...
-                  'wl', 16383, 'mul', [], 'M', [], 'rot', [], 'note', {{'TIFF input: cfa, black and white level are assumptions'}});
+                  'wl', 16383, 'mul', [], 'M', [], 'rot', [], 'shot', shot_info('', ''), ...
+                  'note', {{'TIFF input: cfa, black and white level are assumptions'}});
     return;
   end
   switch lower(decoder)
@@ -150,7 +156,42 @@ function [m, info] = read_libraw(f)
   if isempty(rot), note{end+1} = 'orientation: not known';
   else,            note{end+1} = sprintf('orientation: turn %d degrees clockwise to make it upright (as recorded by the camera)', rot); end
   info = struct('decoder', 'libraw', 'camera', strtrim(cam{1}), 'cfa', cfa, 'bl', mean(blc), 'blc', blc, ...
-                'wl', wl, 'mul', mul, 'M', M, 'rot', rot, 'note', {note});
+                'wl', wl, 'mul', mul, 'M', M, 'rot', rot, 'shot', shot_info(f, txt), 'note', {note});
+end
+
+function sh = shot_info(f, txt)                     % lens and exposure, from the decoder's report and exiftool
+  sh = struct('lens', {{}}, 'focal', [], 'aperture', [], 'distance', [], 'make', '', 'model', '', 'crop', []);
+  if isempty(f), return; end
+  num = @(pat) str2double(regexp(txt, pat, 'tokens', 'once'));
+  v = num('\nFocal length:\s*([\d.]+)');  if ~isempty(v) && v > 0, sh.focal = v; end
+  v = num('\nAperture:\s*f/([\d.]+)');     if ~isempty(v) && v > 0, sh.aperture = v; end
+  t = regexp(txt, '\n\s*Lens:[ \t]*([^\n]*\S)', 'tokens');
+  for k = 1:numel(t), sh.lens{end + 1} = strtrim(t{k}{1}); end
+  t = regexp(txt, 'Normalized Make/Model: =([^/=]*)/([^=]*)=', 'tokens', 'once');
+  if isempty(t), t = regexp(txt, 'Camera:\s*(\S+)\s+([^\n]*)', 'tokens', 'once'); end
+  if ~isempty(t), sh.make = strtrim(t{1});  sh.model = strtrim(t{2}); end
+  if have('exiftool')
+    [st, ex] = system(sprintf(['exiftool -S -LensID -LensModel -FocusDistance# -Make -Model ' ...
+                               '-ScaleFactor35efl# -FocalLength# -FNumber# %s 2>%s'], shq(f), nulldev()));
+    if st == 0
+      tag = @(n) regexp(ex, ['(?:^|\n)' n ': ([^\n]*)'], 'tokens', 'once');
+      for n = {'LensID', 'LensModel'}
+        t = tag(n{1});
+        if ~isempty(t) && ~isempty(regexp(t{1}, '[A-Za-z]{2}.*\d', 'once')), sh.lens{end + 1} = strtrim(t{1}); end   % a name, not a code
+      end
+      t = tag('FocusDistance');     if ~isempty(t), v = str2double(t{1});  if v > 0, sh.distance = v; end, end
+      t = tag('ScaleFactor35efl');  if ~isempty(t), v = str2double(t{1});  if v > 0, sh.crop = v; end, end
+      t = tag('FocalLength');       if ~isempty(t) && isempty(sh.focal),    v = str2double(t{1});  if v > 0, sh.focal = v; end, end
+      t = tag('FNumber');           if ~isempty(t) && isempty(sh.aperture), v = str2double(t{1});  if v > 0, sh.aperture = v; end, end
+      t = tag('Model');             if ~isempty(t), sh.model = strtrim(t{1}); end      % as the camera writes it
+      t = tag('Make');              if ~isempty(t), sh.make = strtrim(t{1}); end
+    end
+  end
+  sh.lens = unique(sh.lens, 'stable');
+end
+
+function d = nulldev()
+  if ispc(), d = 'nul'; else, d = '/dev/null'; end
 end
 
 function M = getmat(txt, head)                      % 3 rows of 3 numbers after a heading
@@ -191,7 +232,7 @@ function [m, info] = read_dcraw(f)
   note{end+1} = 'colour matrix: none (dcraw does not report it; pass ''M'' or install LibRaw''s tools)';
   note{end+1} = 'orientation: not known (dcraw does not report it; pass ''rotate'' or install LibRaw''s tools)';
   info = struct('decoder', 'dcraw', 'camera', strtrim(cam{1}), 'cfa', cfa, 'bl', bl, 'blc', [bl bl bl bl], ...
-                'wl', wl, 'mul', mul, 'M', [], 'rot', [], 'note', {note});
+                'wl', wl, 'mul', mul, 'M', [], 'rot', [], 'shot', shot_info(f, txt), 'note', {note});
 end
 
 function [imgs, logs] = dcraw_tiff(jobs, f)        % run dcraw -c into temp TIFFs

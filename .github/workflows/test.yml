@@ -10,10 +10,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install Octave, the raw decoders and exiftool
+      - name: Install Octave, the raw decoders, exiftool and the lensfun database
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends octave libraw-bin dcraw libimage-exiftool-perl
+          sudo apt-get install -y --no-install-recommends octave libraw-bin dcraw libimage-exiftool-perl liblensfun-data-v1
       - name: Versions
         run: |
           octave-cli --version | head -1

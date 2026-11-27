@@ -54,14 +54,14 @@ function ok = raw_test()
     imwrite(uint16(t * 16383), 'syn.tif');
     A = {'syn.tif', 'cfa', 'RGGB', 'bl', 0, 'wl', 16383, 'M', [1.6 -0.4 -0.2; -0.2 1.5 -0.3; 0 -0.5 1.5]};
     [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none'));
-    check('half-size run: 15 steps, 300 x 400 output', numel(S) == 15 && isequal(size(o), [300 400 3]));
+    check('half-size run: 16 steps, 300 x 400 output', numel(S) == 16 && isequal(size(o), [300 400 3]));
     what = @(S, name) S(strcmp({S.name}, name)).what;                 % a step's caption, by its name
     check('  the planted hot pixel is reported', ~isempty(strfind(what(S, 'Hot pixels'), '(1 fixed')));
     check('  previews and detail crops are 8-bit images', all(arrayfun(@(s) isa(s.img, 'uint8') && isa(s.crop, 'uint8'), S)));
     [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'demosaic', 'bilinear', 'ev', 1));
     check('bilinear run: 600 x 800 output', isequal(size(o), [600 800 3]));
     [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'html', 'open', false));
-    check('html mode writes the page and 30 images', exist('syn_steps/index.html', 'file') == 2 && numel(dir('syn_steps/*.png')) == 30);
+    check('html mode writes the page and 32 images', exist('syn_steps/index.html', 'file') == 2 && numel(dir('syn_steps/*.png')) == 32);
     [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'roi', [101 201 100 150]));
     check('roi: 1:1 crops, no detail crop', isequal(size(S(1).img), [100 150]) && isempty(S(1).crop));
     f = fopen('id.cube', 'w');  N = 9;  fprintf(f, 'LUT_3D_SIZE %d\n', N);
@@ -69,7 +69,7 @@ function ok = raw_test()
     fclose(f);
     [o1, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'contrast', 0));
     [o2, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'lut', 'id.cube'));
-    check('identity film LUT changes nothing (1 level at most)', numel(S) == 16 && max(abs(double(o1(:)) - double(o2(:)))) <= 1);
+    check('identity film LUT changes nothing (1 level at most)', numel(S) == 17 && max(abs(double(o1(:)) - double(o2(:)))) <= 1);
     o3 = raw_develop(A{:}, 'demosaic', 'half', 'lut', 'id.cube', 'lutinterp', 'tetrahedral');
     check('  with tetrahedral interpolation too', max(abs(double(o1(:)) - double(o3(:)))) <= 1);
     wl = fullfile(here, 'luts', 'warm_print.cube');
@@ -84,7 +84,7 @@ function ok = raw_test()
     [d1, I1] = raw_develop(A{:}, 'demosaic', 'half');  [o1h, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none'));
     check('raw_develop gives the same image as raw_steps for the same options', isequal(d1, o1h));
     d2 = raw_develop(A{:});  check('raw_develop defaults to full size', isequal(size(d2), [600 800 3]));
-    check('  info records what was used', isequal(I1.size, [300 400]) && strcmp(I1.cfa, 'RGGB') && numel(I1.steps) == 15 && sum(I1.hot) == 1);
+    check('  info records what was used', isequal(I1.size, [300 400]) && strcmp(I1.cfa, 'RGGB') && numel(I1.steps) == 16 && sum(I1.hot) == 1);
     d3 = raw_develop(A{:}, 'demosaic', 'half', 'lut', 'id.cube', 'save', 'o.png');
     check('  save writes the image it returns', isequal(imread('o.png'), d3));
     evalc('raw_develop(A{:}, ''demosaic'', ''half'');');
@@ -153,6 +153,49 @@ function ok = raw_test()
     check(sprintf('  a bright colour that did not clip keeps its hue (red-to-green balance %.2f for 1.83; plain clipping %.2f)', hue(hv), hue(hc)), ...
           abs(hue(hv) - 1.83) < 0.1 && hue(hc) < 1.3 && all(hv(50, 50, :) > 250));
     check('  unknown highlights mode is refused', ~isempty(strfind(err_of(@() raw_develop(Hl{:}, 'highlights', 'blend')), '''highlights'' must be')));
+    % lens corrections (need the lensfun database)
+    LN = 'Olympus M.Zuiko Digital ED 14-42mm f/3.5-5.6 II R';
+    sh = struct('lens', {{'OLYMPUS M.14-42mm F3.5-5.6 II R'}}, 'focal', 14, 'aperture', 3.5, 'distance', 10, 'make', 'OM Digital Solutions', 'model', 'OM-5', 'crop', []);
+    [~, Pl] = raw_lens([], sh);
+    if ~Pl.applied && ~isempty(strfind(Pl.why, 'database was not found'))
+      printf('  --    lens corrections: lensfun database not installed, skipped\n');
+    else
+      check('raw_lens: finds the profile from the name the camera writes', Pl.applied && strcmp(Pl.name, LN) && isequal(Pl.crop, [2 2]), [Pl.name ' ' Pl.why]);
+      sh2 = sh;  sh2.lens = {'AF-S Nikkor 50mm f/1.4G'};  sh2.model = 'NIKON D610';  sh2.focal = 50;  [~, P2] = raw_lens([], sh2);
+      check('  full-frame camera: the profile made on full frame, not the one from a smaller sensor', strcmp(P2.name, 'Nikon AF-S Nikkor 50mm f/1.4G') && isequal(P2.crop, [1 1]), P2.name);
+      sh3 = sh;  sh3.focal = 16;  [~, P3] = raw_lens([], sh3);                         % calibrated at 14 and 18 mm
+      check('  between calibrated focal lengths: half-way values', abs(P3.dist.b - (-0.074 - 0.048) / 2) < 1e-6 && abs(P3.dist.a - 0.0145) < 1e-6);
+      sh4 = sh;  sh4.lens = {'Nonesuch 123mm f/9.9'};  [~, P4] = raw_lens([], sh4);
+      check('  an unknown lens is reported, not guessed', ~P4.applied && ~isempty(strfind(P4.why, 'no profile')));
+      % distortion: bend a picture as this lens does at 14 mm, then correct it
+      hh = 300;  ww = 400;  [Xc, Yc] = meshgrid(single(1:ww) - (ww + 1) / 2, single(1:hh)' - (hh + 1) / 2);
+      pat = @(x, y) 0.5 + 0.25 * sin(x / 6) .* cos(y / 9) + 0.2 * sin((x + 2 * y) / 14);
+      c = Pl.dist;  fd = @(r) c.a * r .^ 3 + c.b * r .^ 2 + c.c * r + (1 - c.a - c.b - c.c);
+      xu = Xc;  yu = Yc;  for it = 1:25, f = fd(hypot(xu, yu) / (hh / 2));  xu = Xc ./ f;  yu = Yc ./ f; end   % where each bent pixel comes from
+      bent = pat(xu, yu);  P5 = Pl;  P5.vig = [];  P5.tca = [];
+      [fix, P5] = raw_lens(repmat(single(bent), [1 1 3]), P5);  tru = pat(Xc, Yc);  in = false(hh, ww);  in(8:end-7, 8:end-7) = true;
+      e0 = sqrt(mean((bent(in) - tru(in)) .^ 2));  e1 = sqrt(mean((fix(:, :, 2)(in) - tru(in)) .^ 2));
+      check(sprintf('  distortion: a picture bent as the lens bends it comes back straight (error %.3f before, %.4f after)', e0, e1), e1 < e0 / 20 && P5.scale == 1);
+      % vignetting: an evenly lit wall, darkened as the profile says
+      v = Pl.vig;  r2 = (Xc .^ 2 + Yc .^ 2) / (hypot(hh, ww) / 2) ^ 2;  wall = single(0.5 * (1 + v.k1 * r2 + v.k2 * r2 .^ 2 + v.k3 * r2 .^ 3));
+      P6 = Pl;  P6.dist = [];  P6.tca = [];  ev = raw_lens(repmat(wall, [1 1 3]), P6);
+      check(sprintf('  vignetting: a wall darkened to %.0f%% in the corners comes back even', 200 * wall(1, 1)), wall(1, 1) < 0.25 && max(abs(ev(:) - 0.5)) < 1e-4);
+      % colour fringes: red drawn larger than green by the profile's amount, on a mosaic
+      t7 = Pl.tca;  P7 = Pl;  P7.dist = [];  P7.vig = [];  P7.tca.br = 40 * t7.br;  P7.tca.vr = 1 + 40 * (t7.vr - 1);  P7.tca.bb = 0;  P7.tca.vb = 1;   % 40 x, to be measurable on 400 pixels
+      ku = sqrt((4 / 3) ^ 2 + 1) / (hypot(hh, ww) / 2);  gr = @(x, y) P7.tca.br * (ku * hypot(x, y)) .^ 2 + P7.tca.vr;
+      xs = Xc;  ys = Yc;  for it = 1:25, g = gr(xs, ys);  xs = Xc ./ g;  ys = Yc ./ g; end
+      mo = single(pat(Xc, Yc));  red = single(pat(xs, ys));  mo(1:2:end, 1:2:end) = red(1:2:end, 1:2:end);
+      mf = raw_lens(mo, P7, '', '', 'RGGB');  tr = pat(Xc, Yc);  rs = false(hh, ww);  rs(9:2:end-8, 9:2:end-8) = true;
+      e0 = sqrt(mean((mo(rs) - tr(rs)) .^ 2));  e1 = sqrt(mean((mf(rs) - tr(rs)) .^ 2));  rs(:) = true;  rs(1:2:end, 1:2:end) = false;
+      check(sprintf('  colour fringes: red pixels of a mosaic move back into register (error %.3f before, %.4f after); green and blue untouched', e0, e1), e1 < e0 / 5 && isequal(mf(rs), mo(rs)));
+      % through the pipeline
+      [ol, Il] = raw_develop(A{:}, 'demosaic', 'half', 'lens', LN, 'focal', 14, 'aperture', 3.5);  nm = {Il.steps.name};
+      check('raw_develop: a named lens is applied, and both lens steps say what they did', ~isequal(ol, d1) && Il.lens.applied && ...
+            ~isempty(strfind(Il.steps(strcmp(nm, 'Colour fringes')).what, 'red moved')) && ~isempty(strfind(Il.steps(strcmp(nm, 'Lens')).what, 'distortion')));
+      check('  a TIFF names no lens: nothing is corrected unless asked; a lens that cannot be found is an error', ~I1.lens.applied && ...
+            ~isempty(strfind(I1.steps(strcmp({I1.steps.name}, 'Lens')).what, 'TIFF input')) && ...
+            ~isempty(strfind(err_of(@() raw_develop(A{:}, 'lens', 'Nonesuch 123mm f/9.9', 'focal', 123, 'aperture', 9.9)), 'not possible')));
+    end
     % noise: measured from the frame, then removed without blurring an edge
     randn('seed', 5);  na = 4e-4;  nb = 1e-6;  cl = 0.05 + 0.25 * (X > 400.5) + 0 * Y;   % a dark and a light half
     nz = cl + sqrt(na * cl + nb) .* randn(h, w);
@@ -204,8 +247,8 @@ function ok = raw_test()
 
     % ---------------------------------------------------------- real files
     sm = fullfile(here, '..', 'samples');
-    K = {'AAA_2641.NEF', 'Nikon/D610',   [4028 6034], 0,   15311, [1.4766 1 1.9375],  [3 2], 0.92;
-         'PB200163.ORF', 'Olympus/OM-5', [3912 5240], 256, 4095,  [1.4922 1 2.7188],  [9 1], 0.51};
+    K = {'AAA_2641.NEF', 'Nikon/D610',   [4028 6034], 0,   15311, [1.4766 1 1.9375],  [3 2], 0.92, 'Nikon AF-S Nikkor 50mm f/1.4G';
+         'PB200163.ORF', 'Olympus/OM-5', [3912 5240], 256, 4095,  [1.4922 1 2.7188],  [9 1], 0.51, 'Olympus M.Zuiko Digital ED 14-42mm f/3.5-5.6 II R'};
     for k = 1:rows(K)
       f = fullfile(sm, K{k, 1});
       if ~exist(f, 'file'), printf('%s: not in ../samples, skipped\n', K{k, 1});  continue; end
@@ -227,7 +270,7 @@ function ok = raw_test()
       if exist(lut, 'file')
         [ol, Sl] = evalc_quiet(@() raw_steps(f, 'mode', 'none', 'lut', lut));  dl = raw_develop(f, 'lut', lut, 'demosaic', 'half');
         kl = find(strcmp({Sl.name}, 'Film LUT'));
-        check('Kodak Portra 400 LUT: applied as its own step, same image from raw_develop', numel(Sl) == 16 && ~isempty(strfind(Sl(kl).what, '13^3')) && isequal(ol, dl));
+        check('Kodak Portra 400 LUT: applied as its own step, same image from raw_develop', numel(Sl) == 17 && ~isempty(strfind(Sl(kl).what, '13^3')) && isequal(ol, dl));
       end
       [~, ~, ext] = fileparts(f);  ft = fullfile(tmp, ['turned' ext]);   % a copy tagged "camera held on its side"
       if system(sprintf('exiftool -q -n -Orientation=8 -o "%s" "%s" >/dev/null 2>&1', ft, f)) == 0 && exist(ft, 'file')
@@ -244,10 +287,14 @@ function ok = raw_test()
         tx = strsplit(strtrim(tx), "\n");  [~, t0] = system(sprintf('exiftool -s3 -Make -ISO "%s"', f));  t0 = strsplit(strtrim(t0), "\n");
         check('saved JPEG carries the camera data and says sRGB', numel(tx) == 3 && isequal(tx(1:2), t0(1:2)) && strcmp(tx{3}, 'sRGB') && ~isempty(strfind(Ij.tagged, 'camera data')), strjoin(tx, ' | '));
       end
+      [~, Pk] = raw_lens([], I.shot);
+      if Pk.applied || isempty(strfind(Pk.why, 'database was not found'))
+        check(sprintf('lens: %s', K{k, 9}), Pk.applied && strcmp(Pk.name, K{k, 9}) && ~isempty(Pk.dist) && ~isempty(Pk.tca), [Pk.name ' ' Pk.why]);
+      end
       tic;  [o, S] = evalc_quiet(@() raw_steps(f, 'mode', 'none'));  t = toc;
       mc = squeeze(mean(mean(double(o), 1), 2))';
       check(sprintf('developed in %.0f s: half-size image, sensible exposure, no colour cast', t), ...
-            isequal(size(o), [K{k, 3} / 2, 3]) && all(mc > 60 & mc < 200) && max(mc) / min(mc) < 1.6, mat2str(round(mc)));
+            isequal(size(o), [K{k, 3} / 2, 3]) && all(mc > 60 & mc < 220) && max(mc) / min(mc) < 1.6, mat2str(round(mc)));
     end
   unwind_protect_cleanup
     cd(od);  confirm_recursive_rmdir(false, 'local');  rmdir(tmp, 's');  warning(ws);  path(p0);

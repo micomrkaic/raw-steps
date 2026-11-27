@@ -6,8 +6,9 @@ over one pipeline:
 - **`raw_develop`** gives the finished image.
 - **`raw_batch`** does that for a whole folder.
 - **`raw_steps`** shows the image after every step of the way there: decode,
-  orientation, black level, hot pixels, white balance, highlights, demosaic,
-  noise reduction, colour matrix, tone, film LUT, sharpening, output.
+  orientation, black level, hot pixels, white balance, highlights, colour
+  fringes, demosaic, noise reduction, lens corrections, colour matrix, tone,
+  film LUT, sharpening, output.
 
 ```octave
 img = raw_develop('samples/AAA_2641.NEF');                        % full size, 8-bit sRGB
@@ -41,7 +42,11 @@ previous step.
 - GNU Octave 8 or later. The code uses Octave-only syntax and does not run in MATLAB.
 - Optional: **exiftool** (`apt install libimage-exiftool-perl` or
   `brew install exiftool`). With it, saved files carry the camera, lens, date
-  and exposure from the raw file.
+  and exposure from the raw file, and lenses are named well enough to find
+  their correction profiles.
+- Optional: the **lensfun database** (`apt install liblensfun-data-v1` or
+  `brew install lensfun`), for lens corrections. Only its data files are
+  read; the library itself is not needed.
 - A raw decoder on the PATH, one of:
   - **LibRaw's command-line tools** (`unprocessed_raw`, `raw-identify`):
     `apt install libraw-bin` or `brew install libraw`. Preferred: knows recent
@@ -57,9 +62,10 @@ previous step.
 | `raw_develop.m` | The pipeline: raw file in, sRGB image out. |
 | `raw_steps.m` | Calls `raw_develop`, keeps a preview of every step, builds the HTML page. |
 | `raw_batch.m` | Calls `raw_develop` for every file of a folder, wildcard or list. |
-| `raw_read.m` | Reads the mosaic and what the file says about it: colour pattern, black and white level, as-shot white balance, colour matrix, orientation. |
+| `raw_read.m` | Reads the mosaic and what the file says about it: colour pattern, black and white level, as-shot white balance, colour matrix, orientation, lens and exposure. |
 | `raw_noise.m` | Measures the sensor noise of a frame from the frame itself. Hot-pixel removal and noise reduction both use it. |
 | `raw_dehot.m` | Hot-pixel removal: two tests plus an "is it isolated?" check. |
+| `raw_lens.m` | Lens corrections from the lensfun database: colour fringes, vignetting, distortion. |
 | `raw_highlights.m` | Estimates what clipped pixels would have read from the colours beside them that did not clip. |
 | `experimental/raw_dehot_edges.m` | Extension of `raw_dehot` for hot pixels right beside edges. Kept out of the main folder: nothing uses it unless you ask, see below. |
 | `tests/raw_test.m` | Regression test, about two minutes. |
@@ -159,6 +165,50 @@ artificially, so that what was really there is known:
 A strongly coloured area with one colour blown far beyond its limit (a deep
 orange sunset with red clipped) cannot be recovered this way and stays as
 clipped. A really overexposed frame has not been tried.
+
+## Lens corrections
+
+`'lens', 'auto'` (default) corrects three things a lens does to a picture,
+when the file names its lens and the [lensfun](https://lensfun.github.io)
+database has a profile for it:
+
+- **colour fringes**: red and blue drawn slightly larger or smaller than
+  green, which shows as coloured edges towards the corners. Corrected on the
+  sensor mosaic, before demosaicing (step "Colour fringes").
+- **vignetting**: corners darker than the centre. Corrected in linear light,
+  before exposure is set (step "Lens").
+- **distortion**: straight lines bent. Corrected in the same step; the picture
+  is enlarged just enough to leave no empty border.
+
+When something is missing (no lensfun database, a lens the file does not
+name, a lens without a profile), the steps say so and change nothing.
+`'lens', 'off'` turns it all off; `'lens', 'Nikon AF-S Nikkor 50mm f/1.4G'`
+picks a profile by name; `'focal'` and `'aperture'` supply what a manual lens
+does not record. Naming the lens mostly needs exiftool: LibRaw alone reports
+Olympus lens names but not Nikon's.
+
+**The same file develops differently on a machine with the database than on
+one without.** `info.lens` and the step captions say what was done.
+
+Checked on the two sample frames (Nikkor AF-S 50mm f/1.4G on a D610; M.Zuiko
+14-42mm II R at 22 mm on an OM-5):
+
+- **Distortion**: the OM-5 stores a preview in its raw file that the camera
+  has already corrected. Lined up against it, the uncorrected picture is off
+  by 2.4 pixels on average and 7.6 at the corners (in quarter-size pixels),
+  in the pattern of barrel distortion; the corrected one by 0.35.
+- **Vignetting**: on the OM-5 frame, an evenly lit carpet that fell from
+  level 189 mid-frame to 155 at the edge comes out at 194 and 188.
+- **Colour fringes**: measured as the distance of red and blue detail from
+  green, near the edge of the frame. OM-5: blue 0.8 pixels before, 0.4 after;
+  red had none and gets 0.3 the other way, so this copy of the lens differs a
+  little from the one the profile was made with. D610: red 1.4 before, 0.1
+  after; blue 1.9 before, 0.8 after, but from few measurable spots.
+
+Not checked against lensfun's own output. Differences from it that I know of:
+values between calibrated focal lengths are interpolated linearly, and the
+lens is taken to be centred on the picture. The two steps add about 8 seconds
+on a 24 MP frame.
 
 ## Demosaicing
 
@@ -286,12 +336,12 @@ LUT the two differ by half a level on average, 8 at most.
 GitHub runs the test on every push (`.github/workflows/test.yml`), on Ubuntu
 24.04 with Octave 8.4, without the sample files.
 
-Without `samples/` the test runs its 73 checks on made-up data; with the three
-sample files it runs all 96 (four of them need `exiftool`).
+Without `samples/` the test runs its 82 checks on made-up data; with the three
+sample files it runs all 107 (four of them need `exiftool`).
 
 ```octave
 cd tests
-raw_test                 % 96 checks; uses ../samples when present
+raw_test                 % 107 checks; uses ../samples when present
 ```
 
 ```octave
