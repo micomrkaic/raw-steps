@@ -30,6 +30,11 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 %               (default [3 1.25]). See raw_dehot.m.
 %   'hotedges'  true: use experimental/raw_dehot_edges.m, a version with
 %               extra tests for hot pixels right beside edges (default false)
+%   'highlights' 'recover' (default: a clipped pixel is raised to what the
+%               colours beside it that did not clip suggest, and bright colours
+%               that never clipped are kept; see raw_highlights.m) | 'clip'
+%               (cut every colour where the first one clips: blown areas are
+%               flat white, as most simple converters make them)
 %   'nr'        noise reduction strength [colour brightness], or one number for
 %               both (default [1 1]); 0 = off. The sensor noise is measured in
 %               the frame itself; 1 smooths what that noise explains and keeps
@@ -236,6 +241,7 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
       g = [1 1 1];  src = 'none (grey world failed)';
     end
   end
+  sat = m >= 0.98;                                      % clipped on the sensor (for the next step)
   m(cR) *= g(1);  m(cG) *= g(2);  m(cB) *= g(3);
   g_wb = g;  src_wb = src;                              % (g and src are reused further down)
   [S, pst] = step(S, pst, o, 'White balance', sprintf(['Multiply R, G, B by %.3f %.3f %.3f ' ...
@@ -244,13 +250,22 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 
   % ------------------------------------------------------------ 7 highlights
   t = tic;
-  hc = min(g);  nclip = nnz(m > hc);
-  m  = min(m, hc);
-  [S, pst] = step(S, pst, o, 'Highlights', sprintf(['Clip all channels at the lowest ' ...
-          'saturation point (%.3f) so blown areas turn white, not pink ' ...
-          '(%.2f%% of pixels).'], hc, 100 * nclip / numel(m)), t, ...
-          @() m / hc, 1, true, view_lin);
-  m = m / hc;
+  hc = min(g);                                          % where the first colour clips, after white balance
+  if strcmpi(o.highlights, 'clip')
+    nclip = nnz(m > hc);  m = min(m, hc);
+    what = sprintf(['Clip all channels at the lowest saturation point (%.3f) so blown areas turn ' ...
+                    'white, not pink (%.2f%% of pixels).'], hc, 100 * nclip / numel(m));
+  else
+    [m, nh] = raw_highlights(m, sat, cfa);
+    what = sprintf(['%.2f%% of the sensor pixels are clipped. A clipped pixel only says "at least ' ...
+                    'this much": where the other colours at that spot did not clip, it is raised to ' ...
+                    'what they suggest (%.2f%% of pixels); where all clipped, the spot becomes white ' ...
+                    '(%.2f%%). Unclipped pixels are not touched.'], 100 * nnz(sat) / numel(m), ...
+                    100 * nh / numel(m));
+  end
+  clear sat;
+  [S, pst] = step(S, pst, o, 'Highlights', what, t, @() m / hc, 1, true, view_lin);
+  m = m / hc;                                           % 1 = the level at which the first colour clips
 
   % -------------------------------------------------------------- 8 demosaic
   t = tic;
@@ -317,6 +332,9 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
   else                                                  % meter on the brightest channel,
     s = pct_all(mx, 0.995);                             % not R, G, B pooled
     how = '99.5th percentile of the brightest channel = white';
+    if s > 1                                            % recovered highlights lie above 1: they get the
+      s = 1;  how = 'sensor saturation = white (more than 0.5% of the picture is brighter)';   % shoulder below,
+    end                                                 % and must not darken everything else
   end
   s   = s / 2^o.ev;
   rgb = max(rgb / s, 0);  mx = max(mx / s, 0);
@@ -439,7 +457,7 @@ end
 
 function o = opts(varargin)
   o = struct('demosaic', 'edge', 'wb', 'camera', 'hot', [3 1.25], 'hotedges', false, ...
-             'nr', [1 1], 'ev', 0, 'expose', 'auto', 'contrast', 0.25, 'sharpen', [0.5 1], ...
+             'highlights', 'recover', 'nr', [1 1], 'ev', 0, 'expose', 'auto', 'contrast', 0.25, 'sharpen', [0.5 1], ...
              'lut', '', 'lutmix', 1, 'lutinterp', 'trilinear', 'bl', [], 'wl', [], 'cfa', [], 'M', [], 'decoder', 'auto', ...
              'rotate', 'auto', 'save', '', 'bits', 8, 'verbose', false, 'preview', [], 'pstate', [], 'onrotate', []);
   if mod(numel(varargin), 2)
@@ -471,6 +489,9 @@ function o = opts(varargin)
   if ~((ischar(o.rotate) && any(strcmpi(o.rotate, {'auto', 'none'}))) || ...
        (isnumeric(o.rotate) && isscalar(o.rotate) && any(o.rotate == [0 90 180 270])))
     error('raw_develop: ''rotate'' must be ''auto'', ''none'', 0, 90, 180 or 270');
+  end
+  if ~(ischar(o.highlights) && any(strcmpi(o.highlights, {'recover', 'clip'})))
+    error('raw_develop: ''highlights'' must be ''recover'' or ''clip''');
   end
   if ~(ischar(o.lutinterp) && any(strcmpi(o.lutinterp, {'trilinear', 'tetrahedral'})))
     error('raw_develop: ''lutinterp'' must be ''trilinear'' or ''tetrahedral''');

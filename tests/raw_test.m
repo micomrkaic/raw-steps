@@ -129,6 +129,30 @@ function ok = raw_test()
     check('demosaic: other colour patterns work (GBRG)', isequal(size(zg), [598 800 3]) && sat(zg) < 0.5 * sat(zb));
     [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'demosaic', 'edge'));
     check('raw_steps with edge demosaic: full-size output, detail crop at full size', isequal(size(o), [600 800 3]) && isequal(size(S(end).crop), [256 384 3]) && ~isempty(strfind(what(S, 'Demosaic'), 'Edge-directed')));
+    % highlights
+    hm = single([1.3 1.0 1.0 1.5;  1.0 1.6 0.4 0.3;  2.0 1.0 1.0 1.5;  1.2 0.7 0.7 0.9]);   % four spots: R G G B after white balance
+    hs = logical([0 1 1 0;  1 0 0 0;  1 1 1 1;  0 0 0 0]);                                   % which of them clipped
+    hm = reshape(permute(reshape(hm', 2, 2, 4), [2 1 3]), 2, 8);  hs = reshape(permute(reshape(hs', 2, 2, 4), [2 1 3]), 2, 8);   % four 2x2 blocks side by side
+    [hr, hn] = raw_highlights(hm, hs, 'RGGB');  blk = @(k) reshape(hr(:, 2*k-1:2*k)', 1, 4);
+    check('raw_highlights: clipped green rises to the mean of red and blue', max(abs(blk(1) - [1.3 1.4 1.4 1.5])) < 1e-3, mat2str(blk(1), 4));
+    check('  a clipped colour above its neighbours stays (a red lamp stays red)', isequal(blk(2), single([1.0 1.6 0.4 0.3])));
+    check('  everything clipped: white, at the highest level', isequal(blk(3), single([2 2 2 2])));
+    check('  unclipped pixels are never changed; counts reported', isequal(blk(4), single([1.2 0.7 0.7 0.9])) && isequal(hr(~hs), hm(~hs)) && isequal(hn, [2 4]), mat2str(hn));
+    gw = [2 1 1.5];  ramp = repmat(linspace(0.05, 2.4, w), h, 1);  hz = zeros(h, w);                % a grey ramp, 2.4 x overexposed at the end
+    hz(1:2:end, 1:2:end) = ramp(1:2:end, 1:2:end) / gw(1);  hz(1:2:end, 2:2:end) = ramp(1:2:end, 2:2:end);
+    hz(2:2:end, 1:2:end) = ramp(2:2:end, 1:2:end);  hz(2:2:end, 2:2:end) = ramp(2:2:end, 2:2:end) / gw(3);
+    imwrite(uint16(round(min(hz, 1) * 60000)), 'hl.tif');
+    Hl = {'hl.tif', 'cfa', 'RGGB', 'bl', 0, 'wl', 60000, 'M', eye(3), 'wb', gw, 'hot', 0, 'nr', 0, 'sharpen', [0 1], 'contrast', 0, 'demosaic', 'half', 'expose', 'sensor'};
+    [hv, Ih] = raw_develop(Hl{:});  hc = raw_develop(Hl{:}, 'highlights', 'clip');  pr = @(x) squeeze(mean(double(x(100:200, :, :)), 1));
+    tint = @(x) max(max(pr(x), [], 2) - min(pr(x), [], 2));  top = @(x) numel(unique(round(mean(pr(x)(170:end, :), 2))));
+    check(sprintf('highlights: an overexposed grey ramp stays grey (tint %.1f levels)', tint(hv)), tint(hv) < 3);
+    check(sprintf('  and keeps rising where plain clipping goes flat (%d shades in the upper part, clipping %d)', top(hv), top(hc)), top(hv) > 3 * top(hc) && all(diff(mean(pr(hv), 2)) > -0.5));
+    hz = repmat([0.7 0.9; 0.9 0.2], h / 2, w / 2);  hz(1:100, :) = 1;  imwrite(uint16(round(hz * 60000)), 'hl.tif');   % bright orange, not clipped, under a blown strip
+    lin = @(x) ((double(x) / 255 + 0.055) / 1.055) .^ 2.4;  hue = @(x) (lin(x(200, 200, 1)) - lin(x(200, 200, 3))) / (lin(x(200, 200, 2)) - lin(x(200, 200, 3)));
+    hv = raw_develop(Hl{:});  hc = raw_develop(Hl{:}, 'highlights', 'clip');             % after white balance: 1.4 0.9 0.3, so (R-B)/(G-B) = 1.83
+    check(sprintf('  a bright colour that did not clip keeps its hue (red-to-green balance %.2f for 1.83; plain clipping %.2f)', hue(hv), hue(hc)), ...
+          abs(hue(hv) - 1.83) < 0.1 && hue(hc) < 1.3 && all(hv(50, 50, :) > 250));
+    check('  unknown highlights mode is refused', ~isempty(strfind(err_of(@() raw_develop(Hl{:}, 'highlights', 'blend')), '''highlights'' must be')));
     % noise: measured from the frame, then removed without blurring an edge
     randn('seed', 5);  na = 4e-4;  nb = 1e-6;  cl = 0.05 + 0.25 * (X > 400.5) + 0 * Y;   % a dark and a light half
     nz = cl + sqrt(na * cl + nb) .* randn(h, w);

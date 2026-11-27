@@ -6,8 +6,8 @@ over one pipeline:
 - **`raw_develop`** gives the finished image.
 - **`raw_batch`** does that for a whole folder.
 - **`raw_steps`** shows the image after every step of the way there: decode,
-  orientation, black level, hot pixels, white balance, demosaic, noise
-  reduction, colour matrix, tone, film LUT, sharpening, output.
+  orientation, black level, hot pixels, white balance, highlights, demosaic,
+  noise reduction, colour matrix, tone, film LUT, sharpening, output.
 
 ```octave
 img = raw_develop('samples/AAA_2641.NEF');                        % full size, 8-bit sRGB
@@ -60,6 +60,7 @@ previous step.
 | `raw_read.m` | Reads the mosaic and what the file says about it: colour pattern, black and white level, as-shot white balance, colour matrix, orientation. |
 | `raw_noise.m` | Measures the sensor noise of a frame from the frame itself. Hot-pixel removal and noise reduction both use it. |
 | `raw_dehot.m` | Hot-pixel removal: two tests plus an "is it isolated?" check. |
+| `raw_highlights.m` | Estimates what clipped pixels would have read from the colours beside them that did not clip. |
 | `experimental/raw_dehot_edges.m` | Extension of `raw_dehot` for hot pixels right beside edges. Kept out of the main folder: nothing uses it unless you ask, see below. |
 | `tests/raw_test.m` | Regression test, about two minutes. |
 | `tests/luts/` | Two made-up example LUTs. |
@@ -88,8 +89,10 @@ Two real raw files, a Nikon D610 NEF (ISO 3200) and an OM System OM-5 ORF
 
 Everything else rests on made-up images. Not checked on real files: a picture
 actually taken in portrait orientation (both samples were shot level; the
-check above uses re-tagged copies), cameras with a per-colour black level, clipped highlights (both
-frames are dark), long exposures with many hot pixels, and Windows.
+check above uses re-tagged copies), cameras with a per-colour black level,
+really overexposed highlights (both frames are dark; highlight recovery was
+checked on them with the exposure raised artificially), long exposures with
+many hot pixels, and Windows.
 
 ## Output files and batches
 
@@ -124,6 +127,38 @@ the step says so, and `'rotate', 90` or `270` turns it by hand.
 
 In `raw_steps`, `'roi'` and `'detail'` count pixels in the upright frame; step 1
 shows the same patch as the sensor recorded it.
+
+## Highlights
+
+A sensor pixel that received too much light reads its maximum, which only
+says "at least this much". After white balance the three colours reach that
+maximum at different levels, green first under most light, so in a bright
+area green is often clipped while red and blue still hold detail.
+
+`'highlights', 'recover'` (default) raises each clipped value to the mean of
+the other two colours at that spot, where that is higher. A white cloud keeps
+its shading; a spot where everything clipped becomes plain white; a clipped
+colour that is already the brightest of the three (a red lamp) is left alone;
+unclipped pixels are never touched. The recovered range then rolls off
+smoothly into white in the "Exposure + tone" step.
+
+`'highlights', 'clip'` cuts every colour at the level where the first one
+clips. That is the simple cure for pink highlights, but it makes partly
+clipped areas flat, and it also cuts bright colours that never clipped, which
+shifts their hue (orange turns yellow).
+
+Checked on the two sample frames with the exposure raised 4x and 8x
+artificially, so that what was really there is known:
+
+| Pixels | Error with `'clip'` | Error with `'recover'` |
+|---|---|---|
+| clipped, but not all colours at that spot (0.7 to 6% of the frame) | 21% | 6 to 8% |
+| not clipped, but above the cut (0.5 to 5%) | 15 to 17% | 0 |
+| all colours clipped (up to 1%) | 60% | 22% |
+
+A strongly coloured area with one colour blown far beyond its limit (a deep
+orange sunset with red clipped) cannot be recovered this way and stays as
+clipped. A really overexposed frame has not been tried.
 
 ## Demosaicing
 
@@ -251,12 +286,12 @@ LUT the two differ by half a level on average, 8 at most.
 GitHub runs the test on every push (`.github/workflows/test.yml`), on Ubuntu
 24.04 with Octave 8.4, without the sample files.
 
-Without `samples/` the test runs its 65 checks on made-up data; with the three
-sample files it runs all 88 (four of them need `exiftool`).
+Without `samples/` the test runs its 73 checks on made-up data; with the three
+sample files it runs all 96 (four of them need `exiftool`).
 
 ```octave
 cd tests
-raw_test                 % 88 checks; uses ../samples when present
+raw_test                 % 96 checks; uses ../samples when present
 ```
 
 ```octave
