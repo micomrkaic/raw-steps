@@ -58,7 +58,7 @@ function [m, n] = raw_dehot(m, ratio, ratio2)
   d8 = [-2 -2 -2 0 0 2 2 2] + [-2 0 2 -2 2 -2 0 2] * H;   % same-colour neighbours: NW N NE W E SW S SE
   d4 = [-1 1 0 0] + [0 0 -1 1] * H;                       % touching, direct
   dg = [-1 - H, -1 + H, 1 - H, 1 + H];                    % touching, diagonal
-  [na, nb] = noise_model(m0);                       % sensor noise: variance = na * level + nb
+  [na, nb] = raw_noise(m0);                         % sensor noise: variance = na * level + nb
   sig = @(x) sqrt(na * max(double(x), 0) + nb);
 
   for i = 1:2                                       % the 4 sites of the 2x2 pattern, one at a time
@@ -132,43 +132,4 @@ function [dv, ref] = nbdev(m0, ln, d8)             % how far is a pixel from wha
   pq = (a(ix) + b(ix)) / 2;
   u = abs(nv - pq) < abs(nv - ref);  ref(u) = pq(u);
   dv = nv - ref;
-end
-
-function [a, b] = noise_model(m)                   % sensor noise: variance = a * level + b
-% Sample differences between same-colour neighbours over the whole frame,
-% sort the pairs by brightness, cut them into 40 equal groups and take a
-% robust variance per group. Photon noise makes variance rise linearly with
-% level, so fit that line, leaning on the groups with the least variance:
-% groups that sit on edges or texture read too high and are ignored.
-  d = [];  l = [];
-  for i = 1:2
-    for j = 1:2
-      P = m(i:12:end, j:2:end);                     % every 6th row of each colour plane
-      x = P(:, 1:2:end-1);  y = P(:, 2:2:end);
-      d = [d; abs(x(:) - y(:))];  l = [l; (x(:) + y(:)) / 2];
-    end
-  end
-  ng = min(40, floor(numel(l) / 50));               % at least 50 pairs per group
-  if ng < 3                                         % tiny image: one level
-    a = 0;  b = max((1.4826 * median([d; 0]) / sqrt(2)) ^ 2, 1e-8);  return;
-  end
-  [l, ix] = sort(l);  d = d(ix);
-  e  = round(linspace(0, numel(l), ng + 1));
-  x  = zeros(ng, 1);  V = zeros(ng, 1);
-  for q = 1:ng
-    r = e(q)+1:e(q+1);
-    x(q) = median(l(r));  V(q) = (1.4826 * median(d(r)) / sqrt(2)) ^ 2;
-  end
-  x = double(x);  V = double(V);
-  use = x < 0.9;  if nnz(use) < 3, use(:) = true; end   % near clipping the noise is cut off
-  x = x(use);  V = V(use);  w = ones(size(x));
-  for it = 1:12                                     % weighted least squares, re-weighted
-    p = ([x ones(size(x))] .* w) \ (V .* w);  a = p(1);  b = p(2);
-    if ~(a >= 0), a = 0;  b = sum(w .^ 2 .* V) / sum(w .^ 2); end
-    if ~(b >= 0), b = 0;  a = sum(w .^ 2 .* V .* x) / max(sum(w .^ 2 .* x .^ 2), eps); end
-    f = a * x + b;
-    w = sqrt(0.1 + 0.9 * (V <= f));                 % groups above the line count 10x less
-    w(V > 2 * f + 1e-12) = 1e-3;                    % clearly inflated by image detail: ignore
-  end
-  b = max(b, 1e-8);
 end

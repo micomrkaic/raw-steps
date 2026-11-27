@@ -97,12 +97,33 @@ function ok = raw_test()
     check('demosaic: other colour patterns work (GBRG)', isequal(size(zg), [598 800 3]) && sat(zg) < 0.5 * sat(zb));
     [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'demosaic', 'edge'));
     check('raw_steps with edge demosaic: full-size output, detail crop at full size', isequal(size(o), [600 800 3]) && isequal(size(S(end).crop), [256 384 3]) && ~isempty(strfind(what(S, 'Demosaic'), 'Edge-directed')));
+    % noise: measured from the frame, then removed without blurring an edge
+    randn('seed', 5);  na = 4e-4;  nb = 1e-6;  cl = 0.05 + 0.25 * (X > 400.5) + 0 * Y;   % a dark and a light half
+    nz = cl + sqrt(na * cl + nb) .* randn(h, w);
+    rp = 0.5 * (Y / h) .^ 2 + 0 * X;  [ea, eb] = raw_noise(single(rp + sqrt(na * rp + nb) .* randn(h, w)));   % black to mid-grey
+    sg = @(a, b, x) sqrt(a * x + b);
+    check(sprintf('raw_noise: finds the noise that was put in (at mid-grey %.4f for %.4f, at 2%% grey %.4f for %.4f)', sg(ea, eb, 0.18), sg(na, nb, 0.18), sg(ea, eb, 0.02), sg(na, nb, 0.02)), ...
+          abs(sg(ea, eb, 0.18) / sg(na, nb, 0.18) - 1) < 0.1 && abs(sg(ea, eb, 0.02) / sg(na, nb, 0.02) - 1) < 0.1);
+    imwrite(uint16(round(cl * 60000 + 2000)), 'cl.tif');  imwrite(uint16(round(nz * 60000 + 2000)), 'nz.tif');
+    Nz = {'cfa', 'RGGB', 'bl', 2000, 'wl', 62000, 'M', eye(3), 'wb', [1 1 1], 'hot', 0, 'sharpen', [0 1], 'contrast', 0, 'expose', 'sensor', 'ev', 1.5};
+    c0 = double(raw_develop('cl.tif', Nz{:}, 'nr', 0));  [n1, In] = raw_develop('nz.tif', Nz{:});  n1 = double(n1);  n0 = double(raw_develop('nz.tif', Nz{:}, 'nr', 0));
+    gr = @(x) std((mean(x(50:550, [100:350, 450:700], :), 3) - mean(c0(50:550, [100:350, 450:700], :), 3))(:));
+    check(sprintf('noise reduction: grain in flat areas down from %.1f to %.1f levels', gr(n0), gr(n1)), gr(n1) < gr(n0) / 2);
+    ch = @(x) std((x(50:550, [100:350, 450:700], 1) - x(50:550, [100:350, 450:700], 2))(:));
+    check(sprintf('  colour speckle down from %.1f to %.1f levels', ch(n0), ch(n1)), ch(n1) < ch(n0) / 3);
+    pe = @(x) max(abs(mean(mean(x(50:550, 380:420, :), 3), 1) - mean(mean(c0(50:550, 380:420, :), 3), 1)));
+    check(sprintf('  the edge between the halves stays where and as sharp as it was (profile off by %.1f of 132 levels at most)', pe(n1)), pe(n1) < 2);
+    check('  info reports the measured noise', abs(In.noise(1) / na - 1) < 0.15);
+    q0 = raw_develop(A{:}, 'nr', 0);  q1 = raw_develop(A{:});  dq = abs(double(q1) - double(q0));
+    check(sprintf('  a frame without noise is left alone (changed by %.2f levels on average)', mean(dq(:))), mean(dq(:)) < 0.3 && max(dq(:)) <= 6, sprintf('max %d', max(dq(:))));
+    check('  one strength for both, or [colour brightness]; nonsense is refused', isequal(raw_develop('nz.tif', Nz{:}, 'nr', 1), uint8(n1)) && ...
+          ~isempty(strfind(err_of(@() raw_develop(A{:}, 'nr', [1 2 3])), '''nr'' must be')) && ~isempty(strfind(err_of(@() raw_develop(A{:}, 'nr', -1)), '''nr'' must be')));
     % orientation: turning the mosaic first must give the same picture as turning the result
     Rt = {A{:}, 'expose', 'sensor'};  r0 = raw_develop(Rt{:});  [~, I0] = raw_develop(Rt{:}, 'demosaic', 'half');
     for q = 1:3
       [rq, Iq] = raw_develop(Rt{:}, 'rotate', 90 * q);  dq = abs(double(rq) - double(rot90(r0, -q)));
       check(sprintf('rotate %d: the same picture as turning the finished one (differs by %.3f levels on average, %d at most)', 90 * q, mean(dq(:)), max(dq(:))), ...
-            isequal(size(rq), size(rot90(r0, -q))) && mean(dq(:)) < 0.05 && max(dq(:)) <= 2 && Iq.rot == 90 * q);
+            isequal(size(rq), size(rot90(r0, -q))) && mean(dq(:)) < 0.05 && max(dq(:)) <= 4 && Iq.rot == 90 * q);
     end
     [rq, Iq] = raw_develop(Rt{:}, 'rotate', 90, 'demosaic', 'half');
     check('  the colour pattern turns with the frame (RGGB becomes GRBG)', strcmp(I0.cfa, 'RGGB') && strcmp(Iq.cfa, 'GRBG'), Iq.cfa);
@@ -127,8 +148,8 @@ function ok = raw_test()
 
     % ---------------------------------------------------------- real files
     sm = fullfile(here, '..', 'samples');
-    K = {'AAA_2641.NEF', 'Nikon/D610',   [4028 6034], 0,   15311, [1.4766 1 1.9375],  [3 2];
-         'PB200163.ORF', 'Olympus/OM-5', [3912 5240], 256, 4095,  [1.4922 1 2.7188],  [9 1]};
+    K = {'AAA_2641.NEF', 'Nikon/D610',   [4028 6034], 0,   15311, [1.4766 1 1.9375],  [3 2], 0.92;
+         'PB200163.ORF', 'Olympus/OM-5', [3912 5240], 256, 4095,  [1.4922 1 2.7188],  [9 1], 0.51};
     for k = 1:rows(K)
       f = fullfile(sm, K{k, 1});
       if ~exist(f, 'file'), printf('%s: not in ../samples, skipped\n', K{k, 1});  continue; end
@@ -139,6 +160,8 @@ function ok = raw_test()
       check('read: as-shot white balance', max(abs(I.mul - K{k, 6})) < 1e-3, mat2str(I.mul, 5));
       check('read: colour matrix rows sum to 1', ~isempty(I.M) && max(abs(sum(I.M, 2) - 1)) < 2e-3);
       check('read: orientation (held level: no turn)', isequal(I.rot, 0), mat2str(I.rot));
+      x0 = single(m(1:2*floor(end/2), 1:2*floor(end/2)));  [ea, eb] = raw_noise(min((x0 - I.bl) / (I.wl - I.bl), 1));
+      check(sprintf('sensor noise: %.2f%% of full scale at mid-grey', 100 * sqrt(0.18 * ea + eb)), abs(100 * sqrt(0.18 * ea + eb) / K{k, 8} - 1) < 0.05);
       if k == 1 && system('command -v dcraw >/dev/null 2>&1') == 0
         [md, Id] = raw_read(f, 'dcraw');  check('dcraw gives the identical mosaic', isequal(m, md));
       end
@@ -155,7 +178,7 @@ function ok = raw_test()
         [mt, It] = raw_read(ft);  [dt, Jt] = raw_develop(ft, 'demosaic', 'half');  [dn, Jn] = raw_develop(ft, 'demosaic', 'half', 'rotate', 'none');
         check('a copy tagged as shot on its side: read unturned, developed upright (270 degrees)', isequal(mt, m) && isequal(It.rot, 270) && Jt.rot == 270 && ...
               isequal(size(dt), [K{k, 3}([2 1]) / 2, 3]) && isequal(size(dn), [K{k, 3} / 2, 3]) && ...
-              mean(abs(double(dt(:)) - double(rot90(dn, 1)(:)))) < 0.1);
+              mean(abs(double(dt(:)) - double(rot90(dn, 1)(:)))) < 0.4);   % not 0: noise reduction works on blocks counted from the top left
         delete(ft);
       else
         printf('  --    orientation-tagged copy: exiftool not found, skipped\n');

@@ -26,7 +26,11 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 %               (default [3 1.25]). See raw_dehot.m.
 %   'hotedges'  true: use raw_dehot_edges.m, an experimental version with
 %               extra tests for hot pixels right beside edges (default false)
-%   'nr'        [chroma_sigma luma_sigma] in sensor pixels (default [3 0])
+%   'nr'        noise reduction strength [colour brightness], or one number for
+%               both (default [1 1]); 0 = off. The sensor noise is measured in
+%               the frame itself; 1 smooths what that noise explains and keeps
+%               what stands above it, so the same setting suits ISO 100 and
+%               ISO 6400. Try [1 0.5] to keep some grain.
 %   'expose'    'auto' (default: 99.5th percentile of the brightest channel
 %               -> white) | 'sensor' (sensor saturation -> white, so 'ev'
 %               is absolute, not relative to the scene)
@@ -49,7 +53,8 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 % out  : 8-bit sRGB image, upright
 % info : what was used: file, camera, decoder, cfa, bl, wl, wb (gains) and
 %        wbsrc, M (colour matrix as applied), hot (pixels replaced per test),
-%        rot (degrees turned clockwise), scale (exposure divisor), size, lut,
+%        rot (degrees turned clockwise), noise ([a b]: sensor noise variance =
+%        a * level + b, see raw_noise.m), scale (exposure divisor), size, lut,
 %        saved (file written, '' if none), and steps (name, what, time of each)
 %
 % For raw_steps only: 'preview', a function [img, crop, state] = f(state, x, sc,
@@ -195,6 +200,7 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
     what = 'Hot-pixel removal is off (''hot'', 0): no change. Flat-field: not applied.';
   end
   [S, pst] = step(S, pst, o, 'Hot pixels', what, t, @() m, 1, true, view_lin);
+  [na, nb] = raw_noise(m);                              % sensor noise: variance = na * level + nb
 
   % --------------------------------------------------------- 6 white balance
   t = tic;
@@ -234,17 +240,15 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 
   % -------------------------------------------------------------- 8 demosaic
   t = tic;
+  rgb = demosaic(m, cfa, o.demosaic);  sc = 1 + strcmpi(o.demosaic, 'half');
   if strcmpi(o.demosaic, 'edge')
-    rgb = demosaic_edge(m, cR, cG, cB);  sc = 1;
     how = ['Edge-directed: green is filled in along the direction in which the picture ' ...
            'changes least, with fine detail borrowed from the red or blue pixel underneath; ' ...
            'red and blue then follow green.'];
   elseif strcmpi(o.demosaic, 'bilinear')
-    rgb = demosaic_bilinear(m, cR, cG, cB);  sc = 1;
     how = ['Bilinear: each missing colour is the average of its nearest neighbours of that ' ...
            'colour. Simple, soft, and prone to coloured fringes on fine detail.'];
   else
-    rgb = superpixel(m, cfa);  sc = 2;
     how = sprintf('Each 2x2 %s block becomes one RGB pixel (half resolution).', cfa);
   end
   clear m;
@@ -252,17 +256,19 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 
   % ------------------------------------------------------- 9 noise reduction
   t = tic;
-  Y  = (rgb(:,:,1) + 2 * rgb(:,:,2) + rgb(:,:,3)) / 4;
-  C1 = rgb(:,:,1) - Y;  C2 = rgb(:,:,3) - Y;
-  nr = [o.nr(:)' 0](1:2);                               % [chroma luma], sensor px
-  if nr(1) > 0, C1 = gblur(C1, nr(1) / sc);  C2 = gblur(C2, nr(1) / sc); end
-  if nr(2) > 0, Y = gblur(Y, nr(2) / sc); end
-  R = Y + C1;  B = Y + C2;                              % invert the split
-  rgb = cat(3, R, (4 * Y - R - B) / 2, B);
-  clear Y C1 C2 R B;
-  [S, pst] = step(S, pst, o, 'Noise reduction', sprintf(['Split into luma + chroma; blur ' ...
-          'chroma (sigma %.1f sensor px) and luma (sigma %.1f sensor px).'], nr), ...
-          t, @() rgb, sc, false, view_lin);
+  how = sprintf(['sensor noise measured in this frame: %.2f%% of full scale in the dark, ' ...
+                 '%.2f%% at mid-grey'], 100 * sqrt(nb), 100 * sqrt(na * 0.18 + nb));
+  if all(o.nr == 0)
+    what = sprintf('Noise reduction is off (''nr'', 0): no change (%s).', how);
+  elseif min(size(rgb, 1), size(rgb, 2)) < 64
+    what = 'Image too small for noise reduction: no change.';
+  else
+    rgb = denoise(rgb, o.nr, na, nb, g_wb / hc, sc, cfa, o.demosaic);
+    what = sprintf(['Split into brightness and colour and smooth each, but only by as much as ' ...
+                    'noise explains (%s; strength: colour %g, brightness %g). Edges and detail ' ...
+                    'that stand above the noise are kept.'], how, o.nr);
+  end
+  [S, pst] = step(S, pst, o, 'Noise reduction', what, t, @() rgb, sc, false, view_lin);
 
   % ---------------------------------------------------------- 10 colour matrix
   t = tic;
@@ -295,7 +301,7 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
   if strcmpi(o.expose, 'sensor')
     s = 1;  how = 'sensor saturation = white';
   else                                                  % meter on the brightest channel,
-    s = pct(mx(1:31:end), 0.995);                       % not R, G, B pooled
+    s = pct_all(mx, 0.995);                             % not R, G, B pooled
     how = '99.5th percentile of the brightest channel = white';
   end
   s   = s / 2^o.ev;
@@ -393,7 +399,7 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
   end
   info = struct('file', fname, 'camera', info.camera, 'decoder', info.decoder, 'cfa', cfa, ...
                 'bl', bl, 'wl', wl, 'wb', g_wb, 'wbsrc', src_wb, 'M', M, 'hot', nhot, 'scale', s, ...
-                'rot', rot, 'size', [h w], 'lut', o.lut, 'saved', saved, ...
+                'rot', rot, 'noise', [na nb], 'size', [h w], 'lut', o.lut, 'saved', saved, ...
                 'steps', {rmfield(S, {'img', 'crop'})});
   if nargout == 0, clear out; end
 end
@@ -414,7 +420,7 @@ end
 
 function o = opts(varargin)
   o = struct('demosaic', 'edge', 'wb', 'camera', 'hot', [3 1.25], 'hotedges', false, ...
-             'nr', [3 0], 'ev', 0, 'expose', 'auto', 'contrast', 0.25, 'sharpen', [0.5 1], ...
+             'nr', [1 1], 'ev', 0, 'expose', 'auto', 'contrast', 0.25, 'sharpen', [0.5 1], ...
              'lut', '', 'lutmix', 1, 'bl', [], 'wl', [], 'cfa', [], 'M', [], 'decoder', 'auto', ...
              'rotate', 'auto', 'save', '', 'verbose', false, 'preview', [], 'pstate', [], 'onrotate', []);
   if mod(numel(varargin), 2)
@@ -436,6 +442,10 @@ function o = opts(varargin)
   if o.hot(1) > 0 && (o.hot(1) <= 1 || (o.hot(2) > 0 && (o.hot(2) <= 1 || o.hot(2) > o.hot(1))))
     error('raw_develop: ''hot'' ratios must be above 1, and ratio2 no larger than ratio');
   end
+  if ~isnumeric(o.nr) || ~any(numel(o.nr) == [1 2]) || ~all(isfinite(o.nr) & o.nr >= 0)
+    error('raw_develop: ''nr'' must be a strength or [colour brightness], 0 = off');
+  end
+  o.nr = double(o.nr(:)') .* [1 1];                 % one number: both
   if ~(ischar(o.demosaic) && any(strcmpi(o.demosaic, {'edge', 'bilinear', 'half'})))
     error('raw_develop: ''demosaic'' must be ''edge'', ''bilinear'' or ''half''');
   end
@@ -469,6 +479,15 @@ function [cR, cG, cB] = cfa_masks(cfa, sz)
       case 'G', cG(r, c) = true;
       case 'B', cB(r, c) = true;
     end
+  end
+end
+
+function rgb = demosaic(m, cfa, mode)
+  [cR, cG, cB] = cfa_masks(cfa, size(m));
+  switch lower(mode)
+    case 'edge',     rgb = demosaic_edge(m, cR, cG, cB);
+    case 'bilinear', rgb = demosaic_bilinear(m, cR, cG, cB);
+    otherwise,       rgb = superpixel(m, cfa);
   end
 end
 
@@ -535,6 +554,131 @@ function rgb = demosaic_edge(m, cR, cG, cB)
   rgb = cat(3, r, g, b);
 end
 
+function rgb = denoise(rgb, s, na, nb, gain, sc, cfa, mode)
+% Noise reduction that takes its strength from the sensor noise of the frame.
+%   s          [colour brightness] strengths; 1 = smooth what the noise explains
+%   na, nb     sensor noise, variance = na * level + nb (raw_noise.m)
+%   gain       what white balance multiplied R, G, B by since then
+%   sc, cfa, mode   image scale (2 = half size), colour pattern, demosaic mode
+%
+% The image is split into brightness Y = (R + 2G + B) / 4 and two colour
+% differences, R - Y and B - Y. Each is run through a guided filter (He, Sun
+% and Tang): around every pixel the output is a straight-line function of a
+% "guide" image, fitted over a small window. Where the window holds nothing
+% but noise the fit is flat and the output is the window's average; where it
+% holds an edge that stands well above the noise the fit follows it and the
+% edge stays. "Well above the noise" is the noise variance expected at that
+% brightness, from the sensor's noise model, times the strength squared.
+%   brightness  two passes: first guided by the image itself, then guided by
+%               that first result, which marks the edges more cleanly.
+%   colour      guided by the cleaned brightness and by the colour plane
+%               itself, over a window four times as wide: colour noise is
+%               coarse, and colour edges mostly sit on brightness edges.
+% To be quick, and to reach grain coarser than a few pixels, the work is done
+% on reduced copies:
+%   brightness  cleaned at half size. Going back to full size, the fine detail
+%               the half-size copy cannot hold (image minus enlarged copy) is
+%               added back, each pixel weighted by how far the detail around
+%               it stands above its own noise. Fitting at half size and
+%               stretching the fit instead is quicker still, but lets
+%               brightness leak two pixels across hard edges.
+%   colour      fitted at quarter size, the fit applied at full size (He and
+%               Sun's fast variant). Colour may spread up to four pixels at
+%               an edge that has no brightness step.
+%
+% How much noise the filter will meet depends on the demosaic mode, which
+% averages and spreads the noise of single pixels. Rather than derive that for
+% each mode, a small patch of sensor-like noise is run through the same
+% demosaic and the same steps, and measured.
+  E1 = 2;  E2 = 0.7;  ED = 1.5;  EC = 3;            % thresholds, in noise standard deviations
+  fl = max(1, 2 / sc);  fc = max(1, 4 / sc / fl);   % brightness grid; colour grid on top of it
+  rl = 1;  rc = 2;                                  % window radius on those grids (3x3 and 5x5)
+  kk = gain / gain(2);  al = gain(2) * na;  be = gain(2) ^ 2 * nb;   % green now: variance = al * level + be
+  xr  = median(rgb(1:17:end));                      % red and blue were multiplied by more than
+  rel = sqrt((kk * al * xr + kk .^ 2 * be) / (al * xr + be));   % green: their noise is larger
+  st = randn('state');  randn('state', 7);  n = single(randn(512));  randn('state', st);
+  rc4 = [1 1; 1 2; 2 1; 2 2];
+  for q = 1:4, n(rc4(q,1):2:end, rc4(q,2):2:end) *= rel('RGB' == cfa(q)); end
+  n = demosaic(n, cfa, mode);                       % the noise patch, as the filter will meet it
+  nY = (n(:,:,1) + 2 * n(:,:,2) + n(:,:,3)) / 4;  n1 = n(:,:,1) - nY;  n2 = n(:,:,3) - nY;
+  Y  = (rgb(:,:,1) + 2 * rgb(:,:,2) + rgb(:,:,3)) / 4;
+  C1 = rgb(:,:,1) - Y;  C2 = rgb(:,:,3) - Y;
+  Yl = shrink(Y, fl);  nYl = shrink(nY, fl);
+  N  = al * max(boxmean(Yl, rl), 0) + be;           % noise variance of a green pixel at this brightness
+  if s(2) > 0
+    v = boxmean(nYl .^ 2, rl) - boxmean(nYl, rl) .^ 2;  vY = mean(v(:));
+    [a1, b1]   = gfit(Yl,  Yl,  rl, (E1 * s(2)) ^ 2 * vY * N);   % pass 1
+    [na1, nb1] = gfit(nYl, nYl, rl, (E1 * s(2)) ^ 2 * vY);
+    Y1 = a1 .* Yl + b1;  nY1 = na1 .* nYl + nb1;
+    [a2, b2]   = gfit(Y1,  Yl,  rl, (E2 * s(2)) ^ 2 * vY * N);   % pass 2, guided by pass 1
+    [na2, nb2] = gfit(nY1, nYl, rl, (E2 * s(2)) ^ 2 * vY);
+    Y2 = a2 .* Y1 + b2;  nY2 = na2 .* nY1 + nb2;
+    if fl > 1                                       % back to full size: the cleaned copy, enlarged,
+      D  = Y - enlarge(Yl, fl, size(Y));            % plus the fine detail the copy cannot hold,
+      nD = nY - enlarge(nYl, fl, size(nY));         % kept where it stands above its own noise
+      U  = enlarge(Y2, fl, size(Y));
+      v  = boxmean(D .* D, 1);  vD = boxmean(nD .* nD, 1);  vD = mean(vD(:));
+      Y  = U + boxmean(v ./ (v + (ED * s(2)) ^ 2 * vD * (al * max(U, 0) + be)), 1) .* D;
+      clear D U v;
+    else
+      Y = Y2;
+    end
+    Yl = Y2;  nYl = nY2;
+    clear a1 b1 a2 b2 Y1;
+  end
+  if s(1) > 0
+    f  = fl * fc;  Yc = shrink(Yl, fc);  nYc = shrink(nYl, fc);  Nc = shrink(N, fc);
+    mI = boxmean(Yc, rc);  v = boxmean(nYc .^ 2, rc) - boxmean(nYc, rc) .^ 2;
+    sII = boxmean(Yc .* Yc, rc) - mI .* mI + max(mean(v(:)), 1e-4) * Nc;
+    for c = 1:2
+      if c == 1, p = C1;  np = shrink(n1, f); else, p = C2;  np = shrink(n2, f); end
+      v   = boxmean(np .^ 2, rc) - boxmean(np, rc) .^ 2;
+      pl  = shrink(p, f);  mp = boxmean(pl, rc);
+      sIp = boxmean(Yc .* pl, rc) - mI .* mp;
+      spp = max(boxmean(pl .* pl, rc) - mp .* mp, 0);  ep = (EC * s(1)) ^ 2 * mean(v(:)) * Nc;
+      dt  = sII .* (spp + ep) - sIp .* sIp;         % fit p = a1 * Y + a2 * p + b
+      a1  = ep .* sIp ./ dt;  a2 = (sII .* spp - sIp .* sIp) ./ dt;
+      b   = mp - a1 .* mI - a2 .* mp;
+      p   = enlarge(boxmean(a1, rc), f, size(Y)) .* Y + enlarge(boxmean(a2, rc), f, size(Y)) .* p + ...
+            enlarge(boxmean(b, rc), f, size(Y));
+      if c == 1, C1 = p; else, C2 = p; end
+    end
+    clear p pl mp sIp spp dt a1 a2 b;
+  end
+  R = Y + C1;  B = Y + C2;                              % invert the split
+  rgb = cat(3, R, (4 * Y - R - B) / 2, B);
+end
+
+function [A, B] = gfit(I, p, r, ep)                 % guided filter: fit p = a * I + b in every window,
+  mI = boxmean(I, r);  mp = boxmean(p, r);          % then average the fits that cover each pixel
+  a  = (boxmean(I .* p, r) - mI .* mp) ./ (max(boxmean(I .* I, r) - mI .* mI, 0) + ep);
+  A  = boxmean(a, r);  B = boxmean(mp - a .* mI, r);
+end
+
+function y = boxmean(x, r)                          % mean over (2r+1) x (2r+1) pixels
+  n = 2 * r + 1;  k = ones(n, 1, 'single');
+  y = conv2(k, k', x, 'same') / n ^ 2;
+  c = single(n ./ (r + (1:r)));                     % rows and columns at the border saw fewer
+  y(1:r, :) .*= c';  y(end:-1:end-r+1, :) .*= c';  y(:, 1:r) .*= c;  y(:, end:-1:end-r+1) .*= c;
+end
+
+function y = shrink(x, f)                           % f x f block means (the last block repeats the edge)
+  if f == 1, y = x; return; end
+  [h, w] = size(x);  H = f * ceil(h / f);  W = f * ceil(w / f);
+  if H ~= h || W ~= w, x = x(min(1:H, h), min(1:W, w)); end
+  y = x(1:f:end, :);  for i = 2:f, y = y + x(i:f:end, :); end
+  x = y;  y = x(:, 1:f:end);  for i = 2:f, y = y + x(:, i:f:end); end
+  y = y / f ^ 2;
+end
+
+function y = enlarge(x, f, sz)                      % back to sz, bilinear
+  if f == 1, y = x; return; end
+  [h, w] = size(x);  x = x([1, 1:h, h], [1, 1:w, w]);
+  g = single([1, 2 * ones(1, f - 1), 1] / (2 * f));
+  y = conv2(g, g, kron(x, ones(f, 'single')), 'same');
+  y = y(f + (1:sz(1)), f + (1:sz(2)));
+end
+
 function y = gblur(x, sigma)                        % separable, edge-normalised
   persistent key nrm
   if sigma <= 0, y = x; return; end                 % 'sharpen', [a 0] etc.
@@ -550,6 +694,10 @@ end
 
 function v = pct(x, p)
   x = sort(x(:));  v = double(x(max(1, ceil(p * numel(x)))));
+end
+
+function v = pct_all(x, p)                          % percentile of every pixel: no sampling, so the
+  v = double(nth_element(x(:), max(1, ceil(p * numel(x)))));   % answer does not depend on how the frame is turned
 end
 
 function q = q16(x)                                 % linear 0..1 -> index 1..65535

@@ -5,8 +5,8 @@ one pipeline:
 
 - **`raw_develop`** gives the finished image.
 - **`raw_steps`** shows the image after every step of the way there: decode,
-  orientation, black level, hot pixels, white balance, demosaic, colour matrix,
-  tone, film LUT, sharpening, output.
+  orientation, black level, hot pixels, white balance, demosaic, noise
+  reduction, colour matrix, tone, film LUT, sharpening, output.
 
 ```octave
 img = raw_develop('samples/AAA_2641.NEF');                        % full size, 8-bit sRGB
@@ -48,11 +48,13 @@ previous step.
 | `raw_develop.m` | The pipeline: raw file in, sRGB image out. |
 | `raw_steps.m` | Calls `raw_develop`, keeps a preview of every step, builds the HTML page. |
 | `raw_read.m` | Reads the mosaic and what the file says about it: colour pattern, black and white level, as-shot white balance, colour matrix, orientation. |
+| `raw_noise.m` | Measures the sensor noise of a frame from the frame itself. Hot-pixel removal and noise reduction both use it. |
 | `raw_dehot.m` | Hot-pixel removal: two tests plus an "is it isolated?" check. |
 | `raw_dehot_edges.m` | Experimental extension for hot pixels right beside edges. Off by default, see below. |
 | `tests/raw_test.m` | Regression test, about two minutes. |
 | `tests/luts/` | Two made-up example LUTs. |
 | `tests/hotbench/` | Simulated frames for scoring hot-pixel detectors. |
+| `tests/nrbench/` | Scores noise reduction: a clean frame plus simulated noise, compared with the clean frame. |
 | `samples/` | Not in the repository. Put your own raw files and `.cube` LUTs here; `tests/raw_test.m` runs extra checks when it finds `AAA_2641.NEF`, `PB200163.ORF` and `kodak_portra_400.cube` in it. |
 
 ## What has been checked, and on what
@@ -126,6 +128,46 @@ ones. Two things to know:
 - **It is worse where colours move in opposite directions**, such as a red
   object against cyan, because it assumes the colours rise and fall together.
 
+## Noise reduction
+
+`'nr', [colour brightness]`, default `[1 1]`; one number sets both, `0` turns
+the step off.
+
+The numbers are strengths, not blur widths. The sensor noise is measured in
+the frame itself (`raw_noise.m`: how much do neighbouring pixels of one colour
+differ in the smoothest parts, at each brightness?). The picture is then split
+into brightness and colour, and each is smoothed only where it varies by no
+more than that noise explains. An edge or a texture that stands above the
+noise is kept. So one setting suits a clean ISO 100 frame, which is hardly
+touched, and a grainy ISO 6400 one. The step's caption reports the noise it
+measured.
+
+Measured on the two sample frames, reduced to quarter size to make them clean,
+with noise added as a Nikon D610 makes it at four ISO settings. PSNR in dB
+against the clean picture, higher is better:
+
+| Setting | ISO 200 | ISO 800 | ISO 3200 | ISO 12800 |
+|---|---|---|---|---|
+| `'nr', 0` | 40.2 | 34.2 | 28.2 | 22.0 |
+| before: colour blurred 3 px wide, brightness untouched | 39.5 | 35.6 | 30.4 | 24.6 |
+| `'nr', [1 0.5]` | 40.3 | 37.3 | 33.0 | 27.5 |
+| `'nr', [1 1]` (default) | 39.4 | 37.6 | 34.6 | 30.6 |
+| `'nr', [2 2]` | 36.9 | 35.7 | 33.5 | 31.4 |
+
+`tests/nrbench/nrbench.m` reproduces the table from any raw file. Things to
+know:
+
+- **The test is harsher than real pictures.** A frame reduced to quarter size
+  is far sharper per pixel than a real one, so smoothing costs more here, and
+  the noise measurement takes some of that fine texture for noise. That is
+  where the 0.8 dB loss at ISO 200 comes from. On the real ISO 3200 sample the
+  default clears the grain from smooth areas and keeps the fur.
+- **`[1 0.5]` keeps some grain**, if the default looks too clean.
+- **Colour can spread** up to four pixels across an edge between two colours
+  of the same brightness. Edges with a brightness step are kept.
+- It adds 4 to 6 seconds on a 24 MP frame at full size, about 1 second at
+  half size.
+
 ## Hot pixels
 
 `'hot', [ratio ratio2]`, default `[3 1.25]`; `'hot', 0` turns the step off.
@@ -168,12 +210,12 @@ LUTs are recognised and reported as such.
 
 ## Tests
 
-Without `samples/` the test runs its 46 checks on made-up data; with the three
-sample files it runs all 65 (two of them need `exiftool`).
+Without `samples/` the test runs its 53 checks on made-up data; with the three
+sample files it runs all 74 (two of them need `exiftool`).
 
 ```octave
 cd tests
-raw_test                 % 65 checks; uses ../samples when present
+raw_test                 % 74 checks; uses ../samples when present
 ```
 
 ```octave
