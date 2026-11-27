@@ -1,0 +1,13 @@
+# pages written by raw_steps and images written by raw_develop
+*_steps/
+out/
+/*.jpg
+/*.png
+/*.tif
+
+# simulated frames for the hot-pixel bench (about 450 MB, rebuilt by hotbench_gen)
+tests/hotbench/bench.mat
+
+# Octave
+octave-workspace
+*.asv

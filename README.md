@@ -1,0 +1,140 @@
+# raw-steps
+
+Develop Bayer raw files (NEF, ORF, ...) in GNU Octave. Two entry points over
+one pipeline:
+
+- **`raw_develop`** gives the finished image.
+- **`raw_steps`** shows the image after every step of the way there: decode,
+  black level, hot pixels, white balance, demosaic, colour matrix, tone, film
+  LUT, sharpening, output.
+
+```octave
+img = raw_develop('samples/AAA_2641.NEF');                        % full size, 8-bit sRGB
+raw_develop('samples/PB200163.ORF', 'lut', 'tests/luts/warm_print.cube', 'save', 'cat.jpg')
+raw_develop('x.NEF', 'ev', 0.5, 'wb', 'grey', 'lut', 'film.cube', 'lutmix', 0.7)   % writes x.jpg
+
+raw_steps('samples/AAA_2641.NEF')                                 % page opens in the browser
+raw_steps('samples/PB200163.ORF', 'lut', 'tests/luts/bw_contrast.cube')
+raw_steps('x.NEF', 'roi', [1800 2600 500 700])                    % every step as a 1:1 crop
+[out, S] = raw_steps('x.NEF', 'mode', 'none');                    % the result and the steps
+
+help raw_develop        % all developing options
+help raw_steps          % the display options
+```
+
+The same options give the same image from both. One default differs:
+`raw_develop` demosaics at full size (`'bilinear'`), `raw_steps` at half size
+(`'half'`) to keep its previews quick.
+
+`raw_steps` writes its page to `<name>_steps/index.html` in the current folder.
+Hold the mouse button on an image (or press and hold on a phone) to see the
+previous step.
+
+## Requirements
+
+- GNU Octave 8 or later. The code uses Octave-only syntax and does not run in MATLAB.
+- A raw decoder on the PATH, one of:
+  - **LibRaw's command-line tools** (`unprocessed_raw`, `raw-identify`):
+    `apt install libraw-bin` or `brew install libraw`. Preferred: knows recent
+    cameras and reports white balance and the colour matrix.
+  - **dcraw** 9.x: `apt install dcraw` or `brew install dcraw`. Fallback only.
+    It dates from 2018, fails on newer cameras (the OM-5 for one) and gives no
+    colour matrix, so colours stay unsaturated unless you pass `'M'`.
+
+## Files
+
+| File | What it does |
+|---|---|
+| `raw_develop.m` | The pipeline: raw file in, sRGB image out. |
+| `raw_steps.m` | Calls `raw_develop`, keeps a preview of every step, builds the HTML page. |
+| `raw_read.m` | Reads the mosaic and what the file says about it: colour pattern, black and white level, as-shot white balance, colour matrix. |
+| `raw_dehot.m` | Hot-pixel removal: two tests plus an "is it isolated?" check. |
+| `raw_dehot_edges.m` | Experimental extension for hot pixels right beside edges. Off by default, see below. |
+| `tests/raw_test.m` | Regression test, about two minutes. |
+| `tests/luts/` | Two made-up example LUTs. |
+| `tests/hotbench/` | Simulated frames for scoring hot-pixel detectors. |
+| `samples/` | Not in the repository. Put your own raw files and `.cube` LUTs here; `tests/raw_test.m` runs extra checks when it finds `AAA_2641.NEF`, `PB200163.ORF` and `kodak_portra_400.cube` in it. |
+
+## What has been checked, and on what
+
+Two real raw files, a Nikon D610 NEF (ISO 3200) and an OM System OM-5 ORF
+(ISO 400), and one real film LUT, Kodak Portra 400 from G'MIC (13^3).
+
+- Both files decode through LibRaw and develop to natural-looking images.
+- The NEF mosaic is bit-identical through LibRaw and through dcraw.
+- Hot pixels: 5 replaced in the NEF, 10 in the ORF. Eight of the ORF's ten are
+  blue-site pixels in the sensor's very last row that read like green ones; the
+  camera's own JPEG crops that row away.
+- Nothing else in either frame stands 1.25x and 8 noise sigmas above its
+  same-colour neighbours.
+- The Portra LUT gives the expected look on both: lifted shadows, softer
+  contrast, gentler colour.
+- `raw_develop` and `raw_steps` give identical images for identical options.
+
+Everything else rests on made-up images. Not checked on real files: portrait
+orientation, cameras with a per-colour black level, clipped highlights (both
+frames are dark), long exposures with many hot pixels, and Windows.
+
+## Hot pixels
+
+`'hot', [ratio ratio2]`, default `[3 1.25]`; `'hot', 0` turns the step off.
+
+A pixel is replaced when it is brighter than `ratio` x all 8 same-colour
+neighbours, or brighter than `ratio2` x them and far above the sensor noise, and
+in either case the 8 pixels touching it are undisturbed. That last check is what
+keeps stars, highlights and small details: a lens spreads real light over the
+neighbouring pixels, a hot pixel does not.
+
+Known limits:
+
+- Hot pixels right beside a sharp edge are often missed.
+- A tiny, strongly coloured detail that changes only one colour channel cannot
+  be told from a hot pixel.
+- Two hot pixels touching each other are both left alone.
+- In the outermost 4 rows and columns only the first test runs.
+
+`'hotedges', true` switches to `raw_dehot_edges.m`, which adds about 300 lines of
+tests for the first of those limits. On simulated frames it finds clearly more
+hot pixels beside edges, at the price of removing a few more coloured point
+lights. On the two real files it changes the same pixels as the default apart
+from the eight in the ORF's last row, which only the default reaches. So there
+is no real-data evidence yet that it is worth its complexity. If you tune either
+detector, use real files first and `tests/hotbench` second: the simulated bench
+was useful for catching blunders and misleading whenever it stood in for real
+photographs.
+
+## Film LUTs
+
+`'lut', 'file.cube'` applies a 3-D LUT in the `.cube` format (G'MIC film LUTs,
+Resolve exports) after exposure, on sRGB-encoded values, as an extra step
+"Film LUT" between "Exposure + tone" and "Lens geometry". `'lutmix', 0..1` sets
+its strength. With a LUT the built-in S-curve is switched off unless you pass
+`'contrast'` yourself, because the LUT brings its own curve. Black-and-white
+LUTs are recognised and reported as such.
+
+`tests/luts/` holds two made-up examples, `warm_print.cube` and
+`bw_contrast.cube`.
+
+## Tests
+
+Without `samples/` the test runs its 32 checks on made-up data; with the three
+sample files it runs all 47.
+
+```octave
+cd tests
+raw_test                 % 47 checks; uses ../samples when present
+```
+
+```octave
+cd tests/hotbench
+hotbench_gen             % once: writes bench.mat (about 450 MB)
+hotbench_run(@(m) raw_dehot_edges(m, 3, 1.25))      % against raw_dehot
+```
+
+## Authors
+
+Mico Mrkaic and Claude.
+
+## Licence
+
+GNU General Public License v3.0. See `LICENSE`.
