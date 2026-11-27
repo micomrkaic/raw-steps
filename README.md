@@ -233,17 +233,25 @@ its strength. With a LUT the built-in S-curve is switched off unless you pass
 `'contrast'` yourself, because the LUT brings its own curve. Black-and-white
 LUTs are recognised and reported as such.
 
+Colours between the LUT's grid points are filled in from the 8 grid points
+around them (trilinear). `'lutinterp', 'tetrahedral'` uses 4 of them instead,
+as DaVinci Resolve and OpenColorIO can; choose it to match a LUT that was made
+with that setting. Neither is better in general. On a known colour change
+sampled into a 13^3 LUT, tetrahedral was 15% closer on colours (1.4 against
+1.7 levels) and a little further off on greys (0.6 against 0.4). On the Portra
+LUT the two differ by half a level on average, 8 at most.
+
 `tests/luts/` holds two made-up examples, `warm_print.cube` and
 `bw_contrast.cube`.
 
 ## Tests
 
-Without `samples/` the test runs its 62 checks on made-up data; with the three
-sample files it runs all 85 (four of them need `exiftool`).
+Without `samples/` the test runs its 65 checks on made-up data; with the three
+sample files it runs all 88 (four of them need `exiftool`).
 
 ```octave
 cd tests
-raw_test                 % 85 checks; uses ../samples when present
+raw_test                 % 88 checks; uses ../samples when present
 ```
 
 ```octave

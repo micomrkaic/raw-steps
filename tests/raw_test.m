@@ -69,6 +69,13 @@ function ok = raw_test()
     [o1, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'contrast', 0));
     [o2, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'lut', 'id.cube'));
     check('identity film LUT changes nothing (1 level at most)', numel(S) == 16 && max(abs(double(o1(:)) - double(o2(:)))) <= 1);
+    o3 = raw_develop(A{:}, 'demosaic', 'half', 'lut', 'id.cube', 'lutinterp', 'tetrahedral');
+    check('  with tetrahedral interpolation too', max(abs(double(o1(:)) - double(o3(:)))) <= 1);
+    wl = fullfile(here, 'luts', 'warm_print.cube');
+    w1 = double(raw_develop(A{:}, 'demosaic', 'half', 'lut', wl));  w2 = double(raw_develop(A{:}, 'demosaic', 'half', 'lut', wl, 'lutinterp', 'tetrahedral'));
+    check(sprintf('  on a real look the two ways agree closely but not exactly (%.2f levels on average, %d at most)', mean(abs(w1 - w2)(:)), max(abs(w1 - w2)(:))), ...
+          mean(abs(w1 - w2)(:)) < 1 && max(abs(w1 - w2)(:)) < 12 && ~isequal(w1, w2) && mean(abs(w1 - double(o1))(:)) > 3);
+    check('  unknown interpolation is refused', ~isempty(strfind(err_of(@() raw_develop(A{:}, 'lut', 'id.cube', 'lutinterp', 'cubic')), '''lutinterp'' must be')));
     [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'hotedges', true));
     check('hotedges option runs and reports three counts', ~isempty(strfind(what(S, 'Hot pixels'), 'beside edges')));
     % raw_develop: the same image without the previews
