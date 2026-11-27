@@ -170,7 +170,8 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
     end
     [S, pst] = step(S, pst, o, 'Orientation', what, t, [], 1, true, []);
   end
-  [cR, cG, cB] = cfa_masks(cfa, size(m));               % which pixel is which colour
+  rc = [1 1; 1 2; 2 1; 2 2];                            % the four sites of the pattern, as cfa lists them
+  site = @(x, k) x(rc(k,1):2:end, rc(k,2):2:end);       % all pixels of site k
 
   % ------------------------------------------------------------- 2 linearise
   t = tic;
@@ -203,7 +204,7 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
           'saturation = 1; clip above.'], wl - bl), t, @() m, 1, true, view_lin);
 
   % ------------------------------------------------------------ 5 hot pixels
-  t = tic;  nhot = 0;
+  t = tic;  nhot = 0;  noise = [];
   if o.hot(1) > 0 && o.hotedges
     if exist('raw_dehot_edges', 'file') ~= 2            % lives in experimental/, off the usual path
       addpath(fullfile(fileparts(mfilename('fullpath')), 'experimental'));
@@ -213,7 +214,7 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
     end
     [m, nhot] = raw_dehot_edges(m, o.hot(1), o.hot(2));
   elseif o.hot(1) > 0
-    [m, nhot] = raw_dehot(m, o.hot(1), o.hot(2));
+    [m, nhot, noise] = raw_dehot(m, o.hot(1), o.hot(2));   % it measures the sensor noise on the way
   end
   if o.hot(1) > 0
     how = sprintf(' (%d fixed)', sum(nhot));
@@ -230,7 +231,7 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
     what = 'Hot-pixel removal is off (''hot'', 0): no change. Flat-field: not applied.';
   end
   [S, pst] = step(S, pst, o, 'Hot pixels', what, t, @() m, 1, true, view_lin);
-  [na, nb] = raw_noise(m);                              % sensor noise: variance = na * level + nb
+  if isempty(noise), [na, nb] = raw_noise(m); else, na = noise(1);  nb = noise(2); end   % variance = na * level + nb
 
   % --------------------------------------------------------- 6 white balance
   t = tic;
@@ -245,7 +246,9 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
   elseif strcmpi(wbm, 'camera')
     g = info.mul(1:3) / info.mul(2);  src = 'camera as-shot';
   else                                                  % grey world
-    md = [median(m(cR)), median(m(cG)), median(m(cB))];   % all pixels: the answer must not depend on how the frame is turned
+    kg = find(cfa == 'G');                              % all pixels: the answer must not depend on how the frame is turned
+    md = [median(site(m, find(cfa == 'R'))(:)), median([site(m, kg(1))(:); site(m, kg(2))(:)]), ...
+          median(site(m, find(cfa == 'B'))(:))];
     g  = md(2) ./ md;  src = 'grey world';
     if ~all(isfinite(g) & g > 0)
       warning('raw_develop: grey world failed (channel medians %g %g %g); no white balance', md);
@@ -253,7 +256,8 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
     end
   end
   sat = m >= 0.98;                                      % clipped on the sensor (for the next step)
-  m(cR) *= g(1);  m(cG) *= g(2);  m(cB) *= g(3);
+  gs = arrayfun(@(c) g('RGB' == c), cfa);               % gain of each of the four sites
+  m  = m .* repmat(single(reshape(gs, 2, 2)'), size(m) / 2);
   g_wb = g;  src_wb = src;                              % (g and src are reused further down)
   [S, pst] = step(S, pst, o, 'White balance', sprintf(['Multiply R, G, B by %.3f %.3f %.3f ' ...
           '(%s) so that neutral objects come out neutral.'], g, src), t, ...
@@ -381,6 +385,9 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
           t, @() rgb, sc, false, view_lin);
 
   % --------------------------------------------------------- 11 exposure+tone
+  % From here on the image is kept sRGB-encoded (e, 0..1): the S-curve, the
+  % film LUT and sharpening are all defined on encoded values, so going back
+  % to linear light between them would only cost time and precision.
   t = tic;
   mx = max(rgb, [], 3);                                 % brightest channel per pixel
   if strcmpi(o.expose, 'sensor')
@@ -392,39 +399,40 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
       s = 1;  how = 'sensor saturation = white (more than 0.5% of the picture is brighter)';   % shoulder below,
     end                                                 % and must not darken everything else
   end
-  s   = s / 2^o.ev;
-  rgb = max(rgb / s, 0);  mx = max(mx / s, 0);
+  s  = s / 2^o.ev;
+  TL = tone_lut(o.contrast);                            % linear 0..1 -> encoded, S-curve included
+  e  = reshape(TL(uint16(rgb * (65534 / s)) + 1), h, w, 3);   % scale, clip to 0..1 and look up, in one go
   % Highlight shoulder: below the knee k nothing changes; from k up to the
   % brightest value W the curve bends smoothly (slope 1 at k) to reach 1 at W,
   % so nothing is hard-clipped. Applied to the brightest channel and the same
   % factor used for R, G, B, so bright colours keep their hue; deeper into the
   % shoulder they fade toward white (as on film), reaching white only at W.
-  k = 0.8;  W = max(mx(:));  nsh = 0;
+  % Only the pixels above the knee are touched: usually a few percent.
+  k = 0.8;  W = max(mx(:)) / s;  nsh = 0;
   if W > 1
-    a = (W - k) / (1 - k);
-    i = mx > k;  u = (mx(i) - k) / (W - k);
-    f = k + (1 - k) * a * u ./ (1 + (a - 1) * u);
-    g = ones(size(mx), 'single');  g(i) = f ./ mx(i);
-    d = zeros(size(mx), 'single');  d(i) = u .^ 2;     % desaturation 0..1
-    rgb = rgb .* g;  mx = mx .* g;                     % brightest channel now = f
-    rgb = rgb + (mx - rgb) .* d;                       % move toward grey of same level
-    nsh = nnz(i);
-    clear g d u f i;
+    i  = find(mx > k * s);  mi = mx(i) / s;  nsh = numel(i);
+    a  = (W - k) / (1 - k);  u = (mi - k) / (W - k);
+    f  = k + (1 - k) * a * u ./ (1 + (a - 1) * u);      % where the brightest channel goes
+    g  = f ./ mi / s;  d = u .* u;                      % gain for all three; desaturation 0..1
+    for c = 0:2
+      v = rgb(i + c * h * w) .* g;                      % brightest channel now = f
+      e(i + c * h * w) = TL(q16(v + (f - v) .* d));     % move toward grey of the same level
+    end
+    clear i mi u f g d v;
   end
-  clear mx;
-  rgb = reshape(tone_lut(o.contrast)(q16(rgb)), h, w, 3);
+  clear mx rgb;
   [S, pst] = step(S, pst, o, 'Exposure + tone', sprintf(['Scale so %s (%+g EV). Highlight ' ...
           'shoulder: values from %.2f up to the brightest (%.2f) roll off smoothly ' ...
           'to white instead of clipping, hue kept (%.2f%% of pixels). S-curve ' ...
           '(contrast %.2f) for punch.'], how, o.ev, k, max(W, 1), ...
-          100 * nsh / (h * w), o.contrast), t, @() rgb, sc, false, @to8);
+          100 * nsh / (h * w), o.contrast), t, @() declin(e), sc, false, @to8);
 
   % ------------------------------------------------------------ 11b film LUT
   if ~isempty(o.lut)
     t = tic;
     [C, N, lo, hi, mono] = cube_load(o.lut);
-    e  = reshape(srgb_enc_lut()(q16(rgb)), [], 3);     % linear -> sRGB, 0..1; pixels x RGB
-    if isequal(lo, [0 0 0]) && isequal(hi, [1 1 1])    % domain -> grid index 1..N
+    e = reshape(e, [], 3);                              % pixels x RGB
+    if isequal(lo, [0 0 0]) && isequal(hi, [1 1 1])     % domain -> grid index 1..N
       x = 1 + e * (N - 1);                              % e is already 0..1
     else
       x = 1 + min(max((e - lo) ./ (hi - lo), 0), 1) * (N - 1);
@@ -435,38 +443,37 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
     if o.lutmix ~= 1
       y = o.lutmix * y + (1 - o.lutmix) * e;            % blend in sRGB space
     end
-    rgb = reshape(srgb_dec_lut()(q16(y)), h, w, 3);    % back to linear
-    clear e y;
+    e = reshape(y, h, w, 3);
+    clear y;
     [~, ln, le] = fileparts(o.lut);
     [S, pst] = step(S, pst, o, 'Film LUT', sprintf(['3-D LUT %s%s (%d^3%s, %s), strength %.2f, ' ...
             'applied to sRGB-encoded values; S-curve contrast %.2f.'], ln, le, N, ...
             ifelse_str(mono, ', B&W', ''), lower(o.lutinterp), o.lutmix, o.contrast), t, ...
-            @() rgb, sc, false, @to8);
+            @() declin(e), sc, false, @to8);
   end
 
   % ------------------------------------------------------------- 13 sharpen
   t = tic;
   if o.sharpen(1) > 0
-    % Work on sRGB-encoded values (halos look even on dark and light sides) and
-    % ADD the same luma correction to R, G and B: no ratio, so no blow-up in
+    % On sRGB-encoded values (halos look even on dark and light sides), and the
+    % same luma correction ADDED to R, G and B: no ratio, so no blow-up in
     % near-black shadows, and colours are not scaled out of range.
-    e  = reshape(srgb_enc_lut()(q16(rgb)), h, w, 3);
-    Y  = 0.2126 * e(:,:,1) + 0.7152 * e(:,:,2) + 0.0722 * e(:,:,3);
-    D  = o.sharpen(1) * (Y - gblur(Y, o.sharpen(2) / sc));
-    rgb = reshape(srgb_dec_lut()(q16(e + D)), h, w, 3);   % q16 clips to 0..1
-    clear e Y D;
+    Y = 0.2126 * e(:,:,1) + 0.7152 * e(:,:,2) + 0.0722 * e(:,:,3);
+    e = e + o.sharpen(1) * (Y - gblur(Y, o.sharpen(2) / sc));
+    clear Y;
   end
   [S, pst] = step(S, pst, o, 'Sharpen', sprintf(['Unsharp mask on sRGB-encoded luma (amount %.2f, ' ...
           'sigma %.1f sensor px), same correction added to R, G, B, to restore edge ' ...
-          'contrast.'], o.sharpen(1), o.sharpen(2)), t, @() rgb, sc, false, @to8);
+          'contrast.'], o.sharpen(1), o.sharpen(2)), t, @() declin(e), sc, false, @to8);
 
   % -------------------------------------------------------------- 14 encode
   t = tic;
-  if o.bits == 16, out = to16(rgb); else, out = to8(rgb); end
-  [S, pst] = step(S, pst, o, 'Output encode', sprintf(['sRGB transfer curve and quantise ' ...
+  if o.bits == 16, out = uint16(e * 65535); else, out = uint8(e * 255); end   % rounds, and clips to the range
+  [S, pst] = step(S, pst, o, 'Output encode', sprintf(['Quantise the sRGB-encoded values ' ...
           'to %d bits: %d x %d image ready for %s.'], o.bits, w, h, ...
           ifelse_str(o.bits == 16, 'further editing (TIFF or PNG)', 'screen or JPEG')), t, ...
-          @() rgb, sc, false, @to8);         % preview from linear: average, then encode
+          @() declin(e), sc, false, @to8);   % (previews are averaged in linear light, then encoded)
+  clear e;
 
   % ------------------------------------------------------------------ result
   saved = '';  tagged = '';
@@ -592,10 +599,9 @@ function [cR, cG, cB] = cfa_masks(cfa, sz)
 end
 
 function rgb = demosaic(m, cfa, mode)
-  [cR, cG, cB] = cfa_masks(cfa, size(m));
   switch lower(mode)
-    case 'edge',     rgb = demosaic_edge(m, cR, cG, cB);
-    case 'bilinear', rgb = demosaic_bilinear(m, cR, cG, cB);
+    case 'edge',     rgb = demosaic_edge(m, cfa);
+    case 'bilinear', [cR, cG, cB] = cfa_masks(cfa, size(m));  rgb = demosaic_bilinear(m, cR, cG, cB);
     otherwise,       rgb = superpixel(m, cfa);
   end
 end
@@ -619,7 +625,7 @@ function rgb = demosaic_bilinear(m, cR, cG, cB)
                conv2(m .* cB(ri, ci), kRB, 'valid'));
 end
 
-function rgb = demosaic_edge(m, cR, cG, cB)
+function rgb = demosaic_edge(m, cfa)
 % Edge-directed demosaic (Hamilton and Adams' method, with soft direction
 % weights and a clamp).
 % Green, at every red or blue pixel:
@@ -638,29 +644,42 @@ function rgb = demosaic_edge(m, cR, cG, cB)
 % Red and blue: the differences red - green and blue - green change slowly
 % across a picture, so they are interpolated by plain averaging and green is
 % added back.
+% Written for speed on 24 million pixels: neighbours are reached with small
+% convolutions instead of shifted copies, and "keep between the two
+% neighbours" is done on the correction (their mean +- half their difference
+% is the same interval).
   [h, w] = size(m);
   ri = [3 2, 1:h, h-1 h-2];  ci = [3 2, 1:w, w-1 w-2];    % pad by 2 with same-colour sites
-  m = m(ri, ci);  R = cR(ri, ci);  G = cG(ri, ci);  B = cB(ri, ci);
-  i = 3:h+2;  j = 3:w+2;                             % the real frame inside the padding
-  c  = m(i, j);
-  l1 = m(i, j-1);  r1 = m(i, j+1);  u1 = m(i-1, j);  d1 = m(i+1, j);
-  lapH = 2 * c - m(i, j-2) - m(i, j+2);  lapV = 2 * c - m(i-2, j) - m(i+2, j);
-  gH = min(max((l1 + r1) / 2 + lapH / 4, min(l1, r1)), max(l1, r1));
-  gV = min(max((u1 + d1) / 2 + lapV / 4, min(u1, d1)), max(u1, d1));
-  k3 = ones(3, 1, 'single');
-  wH = 1 ./ (conv2(k3, k3', abs(l1 - r1) + abs(lapH), 'same') .^ 2 + 1e-6);
-  wV = 1 ./ (conv2(k3, k3', abs(u1 - d1) + abs(lapV), 'same') .^ 2 + 1e-6);
-  clear l1 r1 u1 d1 lapH lapV;
-  g = (wH .* gH + wV .* gV) ./ (wH + wV);
-  clear gH gV wH wV;
-  Gi = G(i, j);  g(Gi) = c(Gi);                      % measured green stays as measured
+  mp = m(ri, ci);  i = 3:h+2;  j = 3:w+2;                % the real frame inside the padding
+  k3 = ones(3, 1, 'single');  kd = single([1 0 -1]);  ka = single([1 0 1] / 2);  kl = single([-1 0 2 0 -1] / 4);
+  t  = mp(i, 2:w+3);                                     % rows of the frame, one more column each side
+  dH = abs(conv2(t, kd, 'valid'));  gH = conv2(t, ka, 'valid');   % |left - right|, their mean
+  lH = conv2(mp(i, :), kl, 'valid');                     % (2 x centre - 2 left - 2 right) / 4
+  t  = mp(2:h+3, j);
+  dV = abs(conv2(t, kd', 'valid'));  gV = conv2(t, ka', 'valid');
+  lV = conv2(mp(:, j), kl', 'valid');
+  clear t;
+  hd = dH / 2;  gH = gH + min(max(lH, -hd), hd);         % mean + correction, kept between the neighbours
+  hd = dV / 2;  gV = gV + min(max(lV, -hd), hd);
+  sH = conv2(k3, k3', dH + 4 * abs(lH), 'same');  sH = sH .* sH + 1e-6;   % change along each direction, squared
+  sV = conv2(k3, k3', dV + 4 * abs(lV), 'same');  sV = sV .* sV + 1e-6;
+  clear dH dV lH lV hd;
+  g = (gH .* sV + gV .* sH) ./ (sH + sV);                % each estimate weighted by 1 / its direction's change
+  clear gH gV sH sV;
+  rc = [1 1; 1 2; 2 1; 2 2];  cfa = upper(cfa);
+  for k = find(cfa == 'G')                               % measured green stays as measured
+    g(rc(k,1):2:end, rc(k,2):2:end) = m(rc(k,1):2:end, rc(k,2):2:end);
+  end
   % red and blue from their differences to green
-  gp = g(ri, ci);                                    % green, padded like m
-  kRB = single([1 2 1; 2 4 2; 1 2 1] / 4);
-  dr = conv2((m - gp) .* R, kRB, 'same');  db = conv2((m - gp) .* B, kRB, 'same');
-  r = g + dr(i, j);  b = g + db(i, j);
-  Ri = R(i, j);  r(Ri) = c(Ri);  Bi = B(i, j);  b(Bi) = c(Bi);
-  rgb = cat(3, r, g, b);
+  dm = mp - g(ri, ci);  kb = single([1 2 1] / 2);  rgb = zeros(h, w, 3, 'single');  rgb(:, :, 2) = g;
+  for c = [1 3]
+    k = find(cfa == 'RGB'(c));  z = zeros(h + 4, w + 4, 'single');
+    z(rc(k,1):2:end, rc(k,2):2:end) = dm(rc(k,1):2:end, rc(k,2):2:end);   % this colour's differences, zeros between
+    z = conv2(kb, kb, z, 'same');                        % spread to every pixel (weights sum to 1 everywhere)
+    p = g + z(i, j);
+    p(rc(k,1):2:end, rc(k,2):2:end) = m(rc(k,1):2:end, rc(k,2):2:end);    % measured stays as measured
+    rgb(:, :, c) = p;
+  end
 end
 
 function rgb = denoise(rgb, s, na, nb, gain, sc, cfa, mode)
@@ -820,12 +839,6 @@ function y = to8(x)                                 % linear -> 8-bit sRGB
   y = L(q16(x));
 end
 
-function y = to16(x)                                % linear -> 16-bit sRGB
-  persistent L
-  if isempty(L), L = uint16(round(65535 * srgb_enc((0:65534)' / 65534))); end
-  y = L(q16(x));
-end
-
 function how = tag_output(file, raw, hasmeta)
 % Say in the file that its colours are sRGB, and carry over what the camera
 % recorded about the shot. A PNG gets its sRGB and gamma chunks written here
@@ -863,10 +876,13 @@ function q = shq(s)                                 % quote a path for the syste
   if ispc(), q = ['"' s '"']; else, q = ['''' strrep(s, '''', '''\''''') '''']; end
 end
 
-function L = tone_lut(a)                            % S-curve in sRGB space, linear in/out
-  e = srgb_enc((0:65534)' / 65534);
-  e = e - a * sin(2 * pi * e) / (2 * pi);
-  L = single(srgb_dec(e));
+function L = tone_lut(a)                            % index 1..65535 (linear 0..1) -> sRGB-encoded 0..1,
+  e = srgb_enc((0:65534)' / 65534);                 % with the S-curve, which is defined on encoded values
+  L = single(e - a * sin(2 * pi * e) / (2 * pi));
+end
+
+function x = declin(e)                              % sRGB-encoded -> linear, for the previews
+  x = reshape(srgb_dec_lut()(q16(e)), size(e));
 end
 
 function [C, N, lo, hi, mono] = cube_load(fname)   % parse a .cube 3-D LUT
@@ -932,12 +948,6 @@ end
 
 function s = ifelse_str(c, a, b)
   if c, s = a; else, s = b; end
-end
-
-function L = srgb_enc_lut()                         % index 1..65535 -> sRGB 0..1
-  persistent T
-  if isempty(T), T = single(srgb_enc((0:65534)' / 65534)); end
-  L = T;
 end
 
 function L = srgb_dec_lut()                         % index 1..65535 -> linear 0..1

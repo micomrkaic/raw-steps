@@ -114,18 +114,18 @@ function [m, info] = read_libraw(f)
   else
     note{end+1} = ['colour matrix: ' src];
   end
-  % the mosaic: unprocessed_raw writes <file>.tiff beside its input, so give it a link in a temp folder
+  % the mosaic: unprocessed_raw writes <file>.pgm beside its input, so give it a link in a temp folder
   d = tempname();  mkdir(d);
   [~, ~, ext] = fileparts(f);  in = fullfile(d, ['in' ext]);
   unwind_protect
     if ispc(), copyfile(f, in);
     else, system(sprintf('ln -s %s %s', shq(make_absolute_filename(f)), shq(in))); end
-    [st, out] = system(sprintf('unprocessed_raw -T %s 2>&1', shq(in)));
-    tf = [in '.tiff'];
+    [st, out] = system(sprintf('unprocessed_raw %s 2>&1', shq(in)));
+    tf = [in '.pgm'];
     if st ~= 0 || ~exist(tf, 'file')
       error('raw_read: unprocessed_raw failed on %s%s', f, msg_tail(out));
     end
-    raw = imread(tf);
+    raw = read_pgm16(tf);
   unwind_protect_cleanup
     confirm_recursive_rmdir(false, 'local');  rmdir(d, 's');
   end_unwind_protect
@@ -157,6 +157,29 @@ function [m, info] = read_libraw(f)
   else,            note{end+1} = sprintf('orientation: turn %d degrees clockwise to make it upright (as recorded by the camera)', rot); end
   info = struct('decoder', 'libraw', 'camera', strtrim(cam{1}), 'cfa', cfa, 'bl', mean(blc), 'blc', blc, ...
                 'wl', wl, 'mul', mul, 'M', M, 'rot', rot, 'shot', shot_info(f, txt), 'note', {note});
+end
+
+function a = read_pgm16(f)                          % a 16-bit PGM, read directly (three times as quick as imread)
+  fid = fopen(f, 'r', 'ieee-be');
+  if fid < 0, error('raw_read: cannot open %s', f); end
+  unwind_protect
+    hd = [];                                        % header: P5, width, height, largest value; '#' starts a comment
+    while numel(hd) < 4
+      ln = fgetl(fid);
+      if ~ischar(ln), error('raw_read: %s: PGM header cut short', f); end
+      ln = regexprep(ln, '#.*', '');
+      if isempty(hd)
+        if ~strncmp(ln, 'P5', 2), error('raw_read: %s is not a binary PGM', f); end
+        hd = 5;  ln = ln(3:end);
+      end
+      hd = [hd, sscanf(ln, '%d')'];
+    end
+    if numel(hd) ~= 4 || hd(4) <= 255, error('raw_read: %s: expected a 16-bit PGM', f); end
+    a = fread(fid, [hd(2) hd(3)], 'uint16=>uint16')';      % stored row by row, high byte first
+    if ~isequal(size(a), [hd(3) hd(2)]), error('raw_read: %s: PGM data cut short', f); end
+  unwind_protect_cleanup
+    fclose(fid);
+  end_unwind_protect
 end
 
 function sh = shot_info(f, txt)                     % lens and exposure, from the decoder's report and exiftool

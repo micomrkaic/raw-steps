@@ -33,6 +33,9 @@ The same options give the same image from both. One default differs:
 `raw_develop` demosaics at full size (`'edge'`), `raw_steps` at half size
 (`'half'`) to keep its previews quick.
 
+A 24 MP frame takes about 22 seconds at full size and 8 at half size (four
+cores of a cloud machine, JPEG written); without lens corrections, 16.
+
 `raw_steps` writes its page to `<name>_steps/index.html` in the current folder.
 Hold the mouse button on an image (or press and hold on a phone) to see the
 previous step.
@@ -207,7 +210,7 @@ Checked on the two sample frames (Nikkor AF-S 50mm f/1.4G on a D610; M.Zuiko
 
 Not checked against lensfun's own output. Differences from it that I know of:
 values between calibrated focal lengths are interpolated linearly, and the
-lens is taken to be centred on the picture. The two steps add about 8 seconds
+lens is taken to be centred on the picture. The two steps take about 7 seconds
 on a 24 MP frame.
 
 ## Demosaicing
@@ -278,7 +281,7 @@ know:
 - **`[1 0.5]` keeps some grain**, if the default looks too clean.
 - **Colour can spread** up to four pixels across an edge between two colours
   of the same brightness. Edges with a brightness step are kept.
-- It adds 4 to 6 seconds on a 24 MP frame at full size, about 1 second at
+- It takes 5 to 6 seconds on a 24 MP frame at full size, about 1 second at
   half size.
 
 ## Hot pixels

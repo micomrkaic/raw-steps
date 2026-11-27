@@ -234,7 +234,7 @@ function ok = raw_test()
     [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'rotate', 90, 'roi', [101 201 100 150]));
     [o0, S0] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'rotate', 90));
     check('  roi counts in the upright frame, and step 1 shows the same patch unturned', isequal(size(S(2).img), [100 150]) && isequal(size(S(1).img), [150 100]) && ...
-          isequal(rot90(S(1).img, -1), S(2).img) && isequal(S(end).img, o0(51:100, 101:175, :)));
+          isequal(rot90(S(1).img, -1), S(2).img) && max(abs(double(S(end).img) - double(o0(51:100, 101:175, :)))(:)) <= 1);
     check('bad rotate value is refused', ~isempty(strfind(err_of(@() raw_develop(A{:}, 'rotate', 45)), '''rotate'' must be')));
     check('unknown demosaic mode is refused', ~isempty(strfind(err_of(@() raw_develop(A{:}, 'demosaic', 'ahd')), '''demosaic'' must be')));
     check('unknown option is refused', ~isempty(strfind(err_of(@() raw_steps(A{:}, 'foo', 1)), 'unknown option')));

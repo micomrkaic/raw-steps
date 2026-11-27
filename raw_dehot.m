@@ -1,4 +1,4 @@
-function [m, n] = raw_dehot(m, ratio, ratio2)
+function [m, n, noise] = raw_dehot(m, ratio, ratio2)
 % RAW_DEHOT  Replace hot pixels in a Bayer mosaic.
 %
 %   [m, n] = raw_dehot(m)                 % ratio 3, ratio2 1.25
@@ -8,6 +8,8 @@ function [m, n] = raw_dehot(m, ratio, ratio2)
 %     before white balance. Any 2x2 Bayer pattern: the code never needs to
 %     know which site is which colour.
 % n : [pixels replaced by test 1, by test 2]
+% noise : [a b], the sensor noise measured on the way (variance = a * level
+%     + b, see raw_noise.m), for whoever needs it next
 %
 % A hot pixel is one sensor site that reads too high. Every pixel is compared
 % with its 8 same-colour neighbours, which are 2 pixels away:
@@ -59,29 +61,36 @@ function [m, n] = raw_dehot(m, ratio, ratio2)
   d4 = [-1 1 0 0] + [0 0 -1 1] * H;                       % touching, direct
   dg = [-1 - H, -1 + H, 1 - H, 1 + H];                    % touching, diagonal
   [na, nb] = raw_noise(m0);                         % sensor noise: variance = na * level + nb
-  sig = @(x) sqrt(na * max(double(x), 0) + nb);
+  sig = @(x) sqrt(na * max(double(x), 0) + nb);  noise = [na nb];
 
   for i = 1:2                                       % the 4 sites of the 2x2 pattern, one at a time
     for j = 1:2
       P  = m0(i:2:end, j:2:end);                    % one colour plane
-      Pp = -Inf(size(P) + 2, 'single');  Pp(2:end-1, 2:end-1) = P;   % outside the frame: no neighbour
-      N  = Pp(1:end-2, 2:end-1);  S = Pp(3:end, 2:end-1);
-      W  = Pp(2:end-1, 1:end-2);  E = Pp(2:end-1, 3:end);
-      mx = max(max(max(N, S), max(W, E)), ...       % brightest of the (up to) 8 neighbours
+      hp = rows(P);  wp = columns(P);
+      Pp = -Inf(hp + 2, wp + 2, 'single');  Pp(2:end-1, 2:end-1) = P;   % outside the frame: no neighbour
+      mx = max(max(max(Pp(1:end-2, 2:end-1), Pp(3:end, 2:end-1)), ...   % brightest of the (up to) 8 neighbours
+                   max(Pp(2:end-1, 1:end-2), Pp(2:end-1, 3:end))), ...
                max(max(Pp(1:end-2,1:end-2), Pp(1:end-2,3:end)), ...
                    max(Pp(3:end,1:end-2),   Pp(3:end,3:end))));
-      strong = P > ratio * mx & (P - mx) > FLOOR;   % test 1
-      cand = strong;
-      if ratio2 > 0, cand = cand | (P > ratio2 * mx & (P - mx) > FLOOR); end
-      inner = false(size(P));  inner(3:end-2, 3:end-2) = true;
-      hot = strong & ~inner;                        % frame border: no room to check further
+      % Candidates first, with the weaker ratio: there are few, and everything
+      % else is worked out for them only.
+      if ratio2 > 0, rmin = min(ratio, ratio2); else, rmin = ratio; end
+      ic = find((P - mx) > FLOOR & P > rmin * mx);
+      st = P(ic) > ratio * mx(ic);                  % test 1
+      if ~(ratio2 > 0), ic = ic(st);  st = st(st); end
+      clear mx;
+      [cr, cc] = ind2sub([hp wp], ic);
+      q  = (cr + 1) + cc * (hp + 2);                % the same pixels in the padded plane
+      nb4 = [Pp(q - 1), Pp(q + 1), Pp(q - (hp + 2)), Pp(q + (hp + 2))];   % N S W E; -Inf outside the frame
+      nb4 = reshape(nb4, numel(ic), 4);
+      av = sum(max(nb4, 0), 2) ./ max(sum(isfinite(nb4), 2), 1);   % mean of the 4 nearest same-colour pixels (fewer at the border)
+      inn = cr >= 3 & cr <= hp - 2 & cc >= 3 & cc <= wp - 2;
+      hot = st & ~inn;                              % frame border: no room to check further
       n(1) = n(1) + nnz(hot);
-      k4 = isfinite(N) + isfinite(S) + isfinite(W) + isfinite(E);   % mean of the 4 nearest same-colour
-      av = (max(N, 0) + max(S, 0) + max(W, 0) + max(E, 0)) ./ max(k4, 1);   % pixels (fewer at the border)
-      P(hot) = av(hot);
-      [pr, pc] = find(cand & inner);                % few pixels: look at each one's surroundings
-      if ~isempty(pr)
-        ip  = sub2ind(size(P), pr, pc);  st = strong(ip);
+      P(ic(hot)) = av(hot);
+      ip = ic(inn);  pr = cr(inn);  pc = cc(inn);  strong = st(inn);  av = av(inn);
+      if ~isempty(pr)                               % look at each candidate's surroundings
+        st  = strong;
         lin = (i + 2 * (pr - 1)) + (j + 2 * (pc - 1) - 1) * H;      % position in the mosaic
         pv  = m0(lin);  v = m0(lin + d8);           % candidates x 8 same-colour neighbours
         med = median(v, 2);  vmx = max(v, [], 2);  exc = pv - med;  % excess over the local median
@@ -91,8 +100,8 @@ function [m, n] = raw_dehot(m, ratio, ratio2)
         % ... or reads full scale and is far above every neighbour
         full = pv >= CLIP & (pv - vmx) > K_NOISE * sig(vmx) & (pv - vmx) > C_GAP2;
         keep = st | (ratio2 > 0 & (weak | full));
-        ip = ip(keep);  lin = lin(keep);  exc = exc(keep);  st = st(keep);  v = v(keep, :);
-        ip = ip(:);  lin = lin(:);  exc = exc(:);  st = st(:);       % stay columns when one or none is left
+        ip = ip(keep);  lin = lin(keep);  exc = exc(keep);  st = st(keep);  v = v(keep, :);  av = av(keep);
+        ip = ip(:);  lin = lin(:);  exc = exc(:);  st = st(:);  av = av(:);   % stay columns when one or none is left
         % isolation: do the 8 touching pixels read what they should?
         en = zeros(numel(lin), 1, 'single');  ed = en;  vn = zeros(numel(lin), 1);  vd = vn;
         for q = 1:4                                 % mean difference, direct and diagonal
@@ -103,13 +112,13 @@ function [m, n] = raw_dehot(m, ratio, ratio2)
         td = max(A_DIAG * exc, min(ALPHA * exc, Z_ISO * sqrt(1.2 * vd) / 4));
         cl = m0(lin) >= CLIP;  tn(cl) = max(tn(cl), A_CLIP * exc(cl));
         ok = abs(en) < tn & abs(ed) < td;           % neither raised nor lowered
-        ip = ip(ok);  v = v(ok, :);  st = st(ok);  ip = ip(:);
+        ip = ip(ok);  v = v(ok, :);  st = st(ok);  ip = ip(:);  av = av(ok);
         % replacement: the 4 nearest, or the best-agreeing opposite pair where they disagree
         a = v(:, 1:4);  b = v(:, 8:-1:5);           % columns k and 9-k of v are opposite
         [dk, k] = min(abs(a - b), [], 2);  ix = (1:rows(a))' + (k - 1) * rows(a);
         v4  = v(:, [2 4 5 7]);
         dir = (max(v4, [], 2) - min(v4, [], 2)) > 3 * dk + 0.01;
-        val = av(ip);  val = val(:);  val(dir) = (a(ix(dir)) + b(ix(dir))) / 2;
+        val = av(:);  val(dir) = (a(ix(dir)) + b(ix(dir))) / 2;
         P(ip) = val;
         n = n + [nnz(st), nnz(~st)];
       end

@@ -121,13 +121,17 @@ function [m, P] = fringes(m, P, cfa)                % colour fringes, on the mos
     k = find(upper(cfa) == 'RB'(q));  i0 = rc(k, 1);  j0 = rc(k, 2);
     p = m(i0:2:end, j0:2:end);  [ph, pw] = size(p);
     xs = x(j0:2:end);  ys = y(i0:2:end);            % where this colour's pixels sit, from the centre
-    r  = ku * sqrt(xs .^ 2 + ys .^ 2);
-    g  = b(q) * r .^ 2 + cc(q) * r + v(q);          % this colour was drawn g times as large as green
-    mv(q) = max(abs(g([1 end], [1 round(end / 2) end])(:) - 1)) * hd;
-    px = min(max((xs .* g - xs(1)) / 2 + 1, 1), pw);  py = min(max((ys .* g - ys(1)) / 2 + 1, 1), ph);   % positions in its own plane
-    x0 = min(floor(px), pw - 1);  y0 = min(floor(py), ph - 1);  fx = px - x0;  fy = py - y0;
-    i  = int32(y0) + (int32(x0) - 1) * int32(ph);
-    m(i0:2:end, j0:2:end) = bilin(p, i, fx, fy, ph);
+    gm1 = @(r) (b(q) * r + cc(q)) .* r + (v(q) - 1);     % this colour was drawn 1 + gm1 times as large as green
+    g  = field(@(xx, yy) gm1(ku * sqrt(xx .^ 2 + yy .^ 2)), xs, ys, 8);
+    mv(q) = max(abs(gm1(ku * hypot(x([1 1 end]), y([1 round(end / 2) 1])')(:)))) * hd;
+    px = min(max((1:pw) + xs .* g / 2, 1), pw);     % where to take each pixel from, in its own plane
+    py = min(max((1:ph)' + ys .* g / 2, 1), ph);    % (never from beyond the edge)
+    clear g;
+    x0 = min(floor(px), pw - 1);  fx = px - x0;  clear px;
+    y0 = min(floor(py), ph - 1);  fy = py - y0;  clear py;
+    i  = int32(y0) + (int32(x0) - 1) * int32(ph);  clear x0 y0;
+    p  = p(:);                                      % (taking from a column is quicker than from a matrix)
+    m(i0:2:end, j0:2:end) = (1 - fy) .* ((1 - fx) .* p(i) + fx .* p(i + ph)) + fy .* ((1 - fx) .* p(i + 1) + fx .* p(i + ph + 1));
   end
   P.did{end + 1} = sprintf('colour fringes: red moved by up to %.1f, blue by up to %.1f pixels', mv);
 end
@@ -136,23 +140,18 @@ function [rgb, P] = shading_geometry(rgb, P)        % vignetting and distortion,
   [h, w, ~] = size(rgb);  [hd, kv, ku, x, y] = units(P, h, w);
 
   if ~isempty(P.vig)
-    r2 = kv ^ 2 * (x .^ 2 + y .^ 2);
-    g  = 1 ./ max(1 + r2 .* (P.vig.k1 + r2 .* (P.vig.k2 + r2 * P.vig.k3)), 0.125);
-    rgb = rgb .* g;
-    P.did{end + 1} = sprintf('vignetting: corners brightened %.2f x', g(1, 1));
-    clear r2 g;
+    v = P.vig;  gain = @(r2) 1 ./ max(1 + r2 .* (v.k1 + r2 .* (v.k2 + r2 * v.k3)), 0.125);
+    rgb = rgb .* field(@(xx, yy) gain(kv ^ 2 * (xx .^ 2 + yy .^ 2)), x, y, 8);
+    P.did{end + 1} = sprintf('vignetting: corners brightened %.2f x', gain(kv ^ 2 * (x(1) ^ 2 + y(1) ^ 2)));
   end
   if isempty(P.dist), return; end
 
-  dfun = @(r) ones(size(r), 'single');              % source radius / corrected radius
-  if ~isempty(P.dist)
-    c = P.dist;
-    switch c.model
-      case 'ptlens', dfun = @(r) ((c.a * r + c.b) .* r + c.c) .* r + (1 - c.a - c.b - c.c);
-      case 'poly3',  dfun = @(r) 1 - c.k1 + c.k1 * (r .* r);
-      case 'poly5',  dfun = @(r) 1 + (r .* r) .* (c.k1 + c.k2 * (r .* r));
-      otherwise,     P.dist = [];                   % a model this code does not know
-    end
+  c = P.dist;                                       % dfun: source radius / corrected radius
+  switch c.model
+    case 'ptlens', dfun = @(r) ((c.a * r + c.b) .* r + c.c) .* r + (1 - c.a - c.b - c.c);
+    case 'poly3',  dfun = @(r) 1 - c.k1 + c.k1 * (r .* r);
+    case 'poly5',  dfun = @(r) 1 + (r .* r) .* (c.k1 + c.k2 * (r .* r));
+    otherwise,     P.dist = [];  return;            % a model this code does not know
   end
   % enlarge until no border pixel is taken from outside the frame
   t  = linspace(-1, 1, 65);  e = ones(size(t));
@@ -167,32 +166,35 @@ function [rgb, P] = shading_geometry(rgb, P)        % vignetting and distortion,
   end
   P.scale = s;
   x = x / s;  y = y / s;
-  r = ku * sqrt(x .^ 2 + y .^ 2);
-  fd = dfun(r);  xd = x .* fd;  yd = y .* fd;        % where the lens put each pixel
-  if ~isempty(P.dist)
-    P.did{end + 1} = sprintf('distortion: corners moved by %+.1f%% of their distance from the centre%s', ...
-                             100 * (fd(1, 1) - 1), ifelse_str(s > 1.0005, sprintf(', picture enlarged %.1f%%', 100 * (s - 1)), ''));
-  end
-  clear fd r;
-  [i, fx, fy] = corners(xd, yd, h, w);  clear xd yd;
-  w11 = fx .* fy;  w01 = fx - w11;  w10 = fy - w11;  w00 = 1 - fx - w10;  clear fx fy;   % the four weights, once for all colours
-  i10 = i + 1;  i01 = i + int32(h);  i11 = i01 + 1;
-  for ch = 1:3
-    p = rgb(:, :, ch);
-    rgb(:, :, ch) = w00 .* p(i) + w10 .* p(i10) + w01 .* p(i01) + w11 .* p(i11);
-  end
+  fd = field(@(xx, yy) dfun(ku * sqrt(xx .^ 2 + yy .^ 2)), x, y, 8);
+  P.did{end + 1} = sprintf('distortion: corners moved by %+.1f%% of their distance from the centre%s', ...
+                           100 * (dfun(ku * hypot(x(1), y(1))) - 1), ifelse_str(s > 1.0005, sprintf(', picture enlarged %.1f%%', 100 * (s - 1)), ''));
+  px = min(max(x .* fd + (w + 1) / 2, 1), w);       % where the lens put each pixel
+  py = min(max(y .* fd + (h + 1) / 2, 1), h);       % (never beyond the edge)
+  clear fd;
+  x0 = min(floor(px), w - 1);  fx = px - x0;  clear px;
+  y0 = min(floor(py), h - 1);  fy = py - y0;  clear py;
+  i  = int32(y0) + (int32(x0) - 1) * int32(h);  clear x0 y0;
+  i = i(:);  fx = fx(:);  fy = fy(:);
+  w11 = fx .* fy;  w01 = fx - w11;  w10 = fy - w11;  w00 = 1 - fx - w10;  clear fx fy;   % the four weights
+  rgb = reshape(rgb, [], 3);                        % pixels x colours: all three taken in one go
+  rgb = reshape(w00 .* rgb(i, :) + w10 .* rgb(i + 1, :) + w01 .* rgb(i + int32(h), :) + w11 .* rgb(i + int32(h + 1), :), h, w, 3);
 end
 
-% ======================================================================
-function [i, fx, fy] = corners(xc, yc, h, w)       % centred positions -> top-left neighbour and fractions
-  xs = min(max(xc + (w + 1) / 2, 1), w);  ys = min(max(yc + (h + 1) / 2, 1), h);
-  x0 = min(floor(xs), w - 1);  y0 = min(floor(ys), h - 1);
-  fx = xs - x0;  fy = ys - y0;
-  i  = int32(y0) + (int32(x0) - 1) * int32(h);
-end
-
-function o = bilin(p, i, fx, fy, h)
-  o = (1 - fy) .* ((1 - fx) .* p(i) + fx .* p(i + h)) + fy .* ((1 - fx) .* p(i + 1) + fx .* p(i + h + 1));
+function z = field(fun, x, y, c)
+% A smooth function of position at every pixel, cheaply: worked out at the
+% centre of every c x c block (and one block beyond each edge), then filled in
+% between by straight lines. x: row of column positions, y: column of row
+% positions, both evenly spaced. For lens corrections the result is within
+% 0.004% (a gain) and 0.004 pixel (a shift) of working it out at every pixel.
+  w = numel(x);  h = numel(y);  dx = x(min(2, w)) - x(1);  dy = y(min(2, h)) - y(1);
+  c = min(c, 2 ^ floor(log2(max(min(h, w) / 400, 1))));   % a small picture needs a finer grid: at least 400 blocks across
+  if c < 2, z = single(fun(x, y));  return; end
+  xc = x(1) - dx / 2 + ((0:ceil(w / c) + 1) - 0.5) * c * dx;
+  yc = y(1) - dy / 2 + ((0:ceil(h / c) + 1)' - 0.5) * c * dy;
+  g  = single([1, 2 * ones(1, c - 1), 1] / (2 * c));
+  z  = conv2(g, g, kron(single(fun(xc, yc)), ones(c, 'single')), 'same');
+  z  = z(c + (1:h), c + (1:w));
 end
 
 function c = at_focal(T, f)                         % calibration at focal length f: linear between neighbours
