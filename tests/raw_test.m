@@ -5,7 +5,7 @@ function ok = raw_test()
 %
 % Uses the real files in ../samples if they are there (AAA_2641.NEF from a
 % Nikon D610, PB200163.ORF from an OM System OM-5); everything else is made up
-% on the spot. Takes about a minute.
+% on the spot. Takes about two minutes.
 
   here = fileparts(mfilename('fullpath'));  addpath(fullfile(here, '..'));
   ws = warning();  warning('off', 'all');  od = pwd;
@@ -53,13 +53,14 @@ function ok = raw_test()
     imwrite(uint16(t * 16383), 'syn.tif');
     A = {'syn.tif', 'cfa', 'RGGB', 'bl', 0, 'wl', 16383, 'M', [1.6 -0.4 -0.2; -0.2 1.5 -0.3; 0 -0.5 1.5]};
     [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none'));
-    check('half-size run: 14 steps, 300 x 400 output', numel(S) == 14 && isequal(size(o), [300 400 3]));
-    check('  the planted hot pixel is reported', ~isempty(strfind(S(5).what, '(1 fixed')));
+    check('half-size run: 15 steps, 300 x 400 output', numel(S) == 15 && isequal(size(o), [300 400 3]));
+    what = @(S, name) S(strcmp({S.name}, name)).what;                 % a step's caption, by its name
+    check('  the planted hot pixel is reported', ~isempty(strfind(what(S, 'Hot pixels'), '(1 fixed')));
     check('  previews and detail crops are 8-bit images', all(arrayfun(@(s) isa(s.img, 'uint8') && isa(s.crop, 'uint8'), S)));
     [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'demosaic', 'bilinear', 'ev', 1));
     check('bilinear run: 600 x 800 output', isequal(size(o), [600 800 3]));
     [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'html', 'open', false));
-    check('html mode writes the page and 28 images', exist('syn_steps/index.html', 'file') == 2 && numel(dir('syn_steps/*.png')) == 28);
+    check('html mode writes the page and 30 images', exist('syn_steps/index.html', 'file') == 2 && numel(dir('syn_steps/*.png')) == 30);
     [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'roi', [101 201 100 150]));
     check('roi: 1:1 crops, no detail crop', isequal(size(S(1).img), [100 150]) && isempty(S(1).crop));
     f = fopen('id.cube', 'w');  N = 9;  fprintf(f, 'LUT_3D_SIZE %d\n', N);
@@ -67,14 +68,14 @@ function ok = raw_test()
     fclose(f);
     [o1, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'contrast', 0));
     [o2, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'lut', 'id.cube'));
-    check('identity film LUT changes nothing (1 level at most)', numel(S) == 15 && max(abs(double(o1(:)) - double(o2(:)))) <= 1);
+    check('identity film LUT changes nothing (1 level at most)', numel(S) == 16 && max(abs(double(o1(:)) - double(o2(:)))) <= 1);
     [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'hotedges', true));
-    check('hotedges option runs and reports three counts', ~isempty(strfind(S(5).what, 'beside edges')));
+    check('hotedges option runs and reports three counts', ~isempty(strfind(what(S, 'Hot pixels'), 'beside edges')));
     % raw_develop: the same image without the previews
     [d1, I1] = raw_develop(A{:}, 'demosaic', 'half');  [o1h, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none'));
     check('raw_develop gives the same image as raw_steps for the same options', isequal(d1, o1h));
     d2 = raw_develop(A{:});  check('raw_develop defaults to full size', isequal(size(d2), [600 800 3]));
-    check('  info records what was used', isequal(I1.size, [300 400]) && strcmp(I1.cfa, 'RGGB') && numel(I1.steps) == 14 && sum(I1.hot) == 1);
+    check('  info records what was used', isequal(I1.size, [300 400]) && strcmp(I1.cfa, 'RGGB') && numel(I1.steps) == 15 && sum(I1.hot) == 1);
     d3 = raw_develop(A{:}, 'demosaic', 'half', 'lut', 'id.cube', 'save', 'o.png');
     check('  save writes the image it returns', isequal(imread('o.png'), d3));
     evalc('raw_develop(A{:}, ''demosaic'', ''half'');');
@@ -95,7 +96,26 @@ function ok = raw_test()
     imwrite(uint16(zp(2:end-1, :) * 16383), 'zq.tif');  zg = raw_develop('zq.tif', Z{2:end}, 'cfa', 'GBRG');
     check('demosaic: other colour patterns work (GBRG)', isequal(size(zg), [598 800 3]) && sat(zg) < 0.5 * sat(zb));
     [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'demosaic', 'edge'));
-    check('raw_steps with edge demosaic: full-size output, detail crop at full size', isequal(size(o), [600 800 3]) && isequal(size(S(end).crop), [256 384 3]) && ~isempty(strfind(S(8).what, 'Edge-directed')));
+    check('raw_steps with edge demosaic: full-size output, detail crop at full size', isequal(size(o), [600 800 3]) && isequal(size(S(end).crop), [256 384 3]) && ~isempty(strfind(what(S, 'Demosaic'), 'Edge-directed')));
+    % orientation: turning the mosaic first must give the same picture as turning the result
+    Rt = {A{:}, 'expose', 'sensor'};  r0 = raw_develop(Rt{:});  [~, I0] = raw_develop(Rt{:}, 'demosaic', 'half');
+    for q = 1:3
+      [rq, Iq] = raw_develop(Rt{:}, 'rotate', 90 * q);  dq = abs(double(rq) - double(rot90(r0, -q)));
+      check(sprintf('rotate %d: the same picture as turning the finished one (differs by %.3f levels on average, %d at most)', 90 * q, mean(dq(:)), max(dq(:))), ...
+            isequal(size(rq), size(rot90(r0, -q))) && mean(dq(:)) < 0.05 && max(dq(:)) <= 2 && Iq.rot == 90 * q);
+    end
+    [rq, Iq] = raw_develop(Rt{:}, 'rotate', 90, 'demosaic', 'half');
+    check('  the colour pattern turns with the frame (RGGB becomes GRBG)', strcmp(I0.cfa, 'RGGB') && strcmp(Iq.cfa, 'GRBG'), Iq.cfa);
+    [rn, In] = raw_develop(Rt{:}, 'rotate', 'none');
+    check('  a TIFF records no orientation: not turned, and the step says so', I0.rot == 0 && isequal(rn, r0) && ~isempty(strfind(I0.steps(2).what, 'not turned')), I0.steps(2).what);
+    [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'rotate', 90));
+    check('raw_steps on a turned frame: step 1 as recorded, the rest upright', isequal(size(S(1).img), [600 800]) && isequal(size(S(2).img), [800 600]) && ...
+          isequal(size(o), [400 300 3]) && isequal(size(S(1).crop), size(S(2).crop)([2 1])));
+    [o, S] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'rotate', 90, 'roi', [101 201 100 150]));
+    [o0, S0] = evalc_quiet(@() raw_steps(A{:}, 'mode', 'none', 'rotate', 90));
+    check('  roi counts in the upright frame, and step 1 shows the same patch unturned', isequal(size(S(2).img), [100 150]) && isequal(size(S(1).img), [150 100]) && ...
+          isequal(rot90(S(1).img, -1), S(2).img) && isequal(S(end).img, o0(51:100, 101:175, :)));
+    check('bad rotate value is refused', ~isempty(strfind(err_of(@() raw_develop(A{:}, 'rotate', 45)), '''rotate'' must be')));
     check('unknown demosaic mode is refused', ~isempty(strfind(err_of(@() raw_develop(A{:}, 'demosaic', 'ahd')), '''demosaic'' must be')));
     check('unknown option is refused', ~isempty(strfind(err_of(@() raw_steps(A{:}, 'foo', 1)), 'unknown option')));
     check('bad white balance is refused', ~isempty(strfind(err_of(@() raw_steps(A{:}, 'wb', 'auto')), '''wb'' must be')));
@@ -118,6 +138,7 @@ function ok = raw_test()
       check('read: black and white level', I.bl == K{k, 4} && I.wl == K{k, 5}, sprintf('%g %g', I.bl, I.wl));
       check('read: as-shot white balance', max(abs(I.mul - K{k, 6})) < 1e-3, mat2str(I.mul, 5));
       check('read: colour matrix rows sum to 1', ~isempty(I.M) && max(abs(sum(I.M, 2) - 1)) < 2e-3);
+      check('read: orientation (held level: no turn)', isequal(I.rot, 0), mat2str(I.rot));
       if k == 1 && system('command -v dcraw >/dev/null 2>&1') == 0
         [md, Id] = raw_read(f, 'dcraw');  check('dcraw gives the identical mosaic', isequal(m, md));
       end
@@ -127,7 +148,17 @@ function ok = raw_test()
       if exist(lut, 'file')
         [ol, Sl] = evalc_quiet(@() raw_steps(f, 'mode', 'none', 'lut', lut));  dl = raw_develop(f, 'lut', lut, 'demosaic', 'half');
         kl = find(strcmp({Sl.name}, 'Film LUT'));
-        check('Kodak Portra 400 LUT: applied as its own step, same image from raw_develop', numel(Sl) == 15 && ~isempty(strfind(Sl(kl).what, '13^3')) && isequal(ol, dl));
+        check('Kodak Portra 400 LUT: applied as its own step, same image from raw_develop', numel(Sl) == 16 && ~isempty(strfind(Sl(kl).what, '13^3')) && isequal(ol, dl));
+      end
+      [~, ~, ext] = fileparts(f);  ft = fullfile(tmp, ['turned' ext]);   % a copy tagged "camera held on its side"
+      if system(sprintf('exiftool -q -n -Orientation=8 -o "%s" "%s" >/dev/null 2>&1', ft, f)) == 0 && exist(ft, 'file')
+        [mt, It] = raw_read(ft);  [dt, Jt] = raw_develop(ft, 'demosaic', 'half');  [dn, Jn] = raw_develop(ft, 'demosaic', 'half', 'rotate', 'none');
+        check('a copy tagged as shot on its side: read unturned, developed upright (270 degrees)', isequal(mt, m) && isequal(It.rot, 270) && Jt.rot == 270 && ...
+              isequal(size(dt), [K{k, 3}([2 1]) / 2, 3]) && isequal(size(dn), [K{k, 3} / 2, 3]) && ...
+              mean(abs(double(dt(:)) - double(rot90(dn, 1)(:)))) < 0.1);
+        delete(ft);
+      else
+        printf('  --    orientation-tagged copy: exiftool not found, skipped\n');
       end
       tic;  [o, S] = evalc_quiet(@() raw_steps(f, 'mode', 'none'));  t = toc;
       mc = squeeze(mean(mean(double(o), 1), 2))';

@@ -5,7 +5,7 @@ function [out, S] = raw_steps(fname, varargin)
 %   raw_steps('AAA_2641.NEF')                       % all steps on one page, in the browser
 %   raw_steps('PB200163.ORF', 'lut', 'kodak_portra_400.cube')
 %   [out, S] = raw_steps('AAA_2641.NEF', 'mode', 'grid')
-%   raw_steps('AAA_2641.NEF', 'roi', [1800 2600 500 700])   % 1:1 crop, sensor px
+%   raw_steps('AAA_2641.NEF', 'roi', [1800 2600 500 700])   % every step as a 1:1 crop
 %   raw_steps('mosaic.tif', 'cfa', 'RGGB', 'bl', 0, 'wl', 16383, 'M', M)
 %
 % The developing itself is done by raw_develop.m: raw_steps calls it and keeps a
@@ -16,8 +16,9 @@ function [out, S] = raw_steps(fname, varargin)
 % 'bilinear') for full size.
 %
 % Raw input (NEF, ORF, ... any Bayer raw) is read by raw_read.m, through
-% LibRaw's command-line tools or, if those are not installed, dcraw. The image
-% is never rotated: rows and columns are sensor rows and columns.
+% LibRaw's command-line tools or, if those are not installed, dcraw. The frame
+% is turned upright as the camera recorded, as a step of its own right after
+% decoding ('rotate', 'none' keeps sensor orientation).
 % TIFF input: a mosaic made with  dcraw -D -4 -T -t 0. Pass 'bl', 'wl', 'cfa'
 % and optionally 'M', 'wb'.
 %
@@ -27,13 +28,15 @@ function [out, S] = raw_steps(fname, varargin)
 %               image to see the previous step) | 'step' (key to advance) |
 %               'grid' | 'none'
 %   'open'      false: in 'html' mode write the page but do not open the browser
-%   'roi'       [row col height width] in sensor pixels: previews are 1:1 crops
+%   'roi'       [row col height width] in pixels of the upright frame: previews
+%               are 1:1 crops
 %   'pw'        preview width in pixels when no roi (default 1200); previews
 %               are reduced by block averaging in linear light
 %   'detail'    without 'roi', every step also gets a detail crop at full
 %               pixel size, so hot pixels, noise reduction and sharpening
 %               are visible: 'auto' (default: the region with the most
-%               edges) | [row col height width] in sensor pixels | 'off'
+%               edges) | [row col height width] in pixels of the upright
+%               frame | 'off'
 %
 % out : final 8-bit sRGB image (full size of the chosen demosaic)
 % S   : struct array per step: name, what, time (processing only, without
@@ -62,12 +65,14 @@ function [out, S] = raw_steps(fname, varargin)
   if ~isempty(o.roi) && ~(isnumeric(o.roi) && numel(o.roi) == 4 && all(o.roi >= 1))
     error('raw_steps: ''roi'' must be [row col height width]');
   end
-  o.msz = [];                                           % sensor size, set at the first preview
+  o.msz = [];                                           % size of the upright frame, set at the first preview
+  o.rot = 0;  o.ncall = 0;                              % quarter turns clockwise; previews made so far
+  o.msz0 = [];  o.roi0 = [];  o.detail0 = [];           % the same things for the frame before it is turned
   o.sc0 = 1 + (ischar(demosaic) && strcmpi(demosaic, 'half'));   % sensor px per output px
 
   [out, ~, S, o] = raw_develop(fname, 'demosaic', 'half', rest{:}, ...
-                               'verbose', true, 'preview', @prev, 'pstate', o);
-  show(S, o.mode, fname, o.detail, o.msz, o.open);
+                               'verbose', true, 'preview', @prev, 'pstate', o, 'onrotate', @onrot);
+  show(S, fname, o);
   if nargout == 0, clear out; end
 end
 
@@ -80,22 +85,39 @@ function q = shq(s)                                 % quote a path for the syste
   end
 end
 
+function o = onrot(o, k)                            % raw_develop: the frame will be turned k quarter turns
+  o.rot = k;
+end
+
 function [p, c, o] = prev(o, img, sc, ismosaic, fn) % crop or reduce, then convert
 % Called by raw_develop after every step. o: raw_steps' options, handed back
-% because the first call fills in the sensor size and the detail region.
+% because the first call fills in the frame size and the detail region.
 % p: the preview (1:1 crop if 'roi', else the whole frame reduced to 'pw').
 % c: 1:1 detail crop shown next to a whole-frame preview ([] if none).
-  if isempty(o.msz)                                 % first call: the mosaic
-    o.msz = size(img);
-    if ~isempty(o.roi) || (ischar(o.detail) && strcmpi(o.detail, 'off'))
-      o.detail = [];                                % roi previews are 1:1 already
+% 'roi' and 'detail' are in pixels of the upright frame. The first preview is
+% of the frame as decoded, before it is turned, so the same region is looked
+% up there in its unturned position (roi0, detail0).
+  o.ncall = o.ncall + 1;
+  roi = o.roi;  detail = o.detail;
+  if o.ncall == 1                                   % the mosaic as decoded
+    o.msz0 = size(img);  o.msz = o.msz0;
+    if mod(o.rot, 2), o.msz = o.msz0([2 1]); end
+    back = mod(4 - o.rot, 4);                       % from the upright frame back to the decoded one
+    if ~isempty(o.roi)
+      o.detail = [];  o.roi0 = turnrect(o.roi, back, o.msz);        % roi previews are 1:1 already
+    elseif ischar(o.detail) && strcmpi(o.detail, 'off')
+      o.detail = [];
     elseif ischar(o.detail)                         % 'auto': most detailed region,
-      o.detail = pick_detail(img, 256 * o.sc0, 384 * o.sc0);   % 256 x 384 output pixels
+      o.detail0 = pick_detail(img, 256 * o.sc0, 384 * o.sc0);       % 256 x 384 output pixels
+      o.detail  = turnrect(o.detail0, o.rot, o.msz0);
+    else
+      o.detail0 = turnrect(o.detail, back, o.msz);
     end
+    roi = o.roi0;  detail = o.detail0;
   end
   c = [];
-  if ~isempty(o.roi)
-    p = fn(crop1(img, o.roi, sc, ismosaic));
+  if ~isempty(roi)
+    p = fn(crop1(img, roi, sc, ismosaic));
     return;
   end
   f = max(1, floor(size(img, 2) / o.pw));
@@ -112,7 +134,19 @@ function [p, c, o] = prev(o, img, sc, ismosaic, fn) % crop or reduce, then conve
     p = boxdown(img, f);
   end
   p = fn(p);
-  if ~isempty(o.detail), c = fn(crop1(img, o.detail, sc, ismosaic)); end
+  if ~isempty(detail), c = fn(crop1(img, detail, sc, ismosaic)); end
+end
+
+function q = turnrect(r, k, sz)                     % a region after its image is turned
+% r = [row col height width] in an image of size sz; q: the same region once
+% the image has been turned k quarter turns clockwise.
+  H = sz(1);  W = sz(2);
+  switch mod(k, 4)
+    case 0, q = r;
+    case 1, q = [r(2), H - r(1) - r(3) + 2, r(4), r(3)];
+    case 2, q = [H - r(1) - r(3) + 2, W - r(2) - r(4) + 2, r(3), r(4)];
+    case 3, q = [W - r(2) - r(4) + 2, r(1), r(4), r(3)];
+  end
 end
 
 function p = crop1(img, roi, sc, ismosaic)          % roi = [row col h w], sensor px
@@ -154,11 +188,11 @@ function p = boxdown(x, f)                          % mean of f x f blocks (line
   p = reshape(sum(sum(x, 1), 3), h2, w2, c) / f^2;
 end
 
-function show(S, mode, fname, detail, msz, openit)
+function show(S, fname, o)
   n = numel(S);
-  switch lower(mode)
+  switch lower(o.mode)
     case 'html'
-      write_html(S, fname, detail, msz, openit);
+      write_html(S, fname, o);
     case 'grid'
       figure;
       for k = 1:n
@@ -186,19 +220,20 @@ function show(S, mode, fname, detail, msz, openit)
   end
 end
 
-function write_html(S, fname, detail, msz, openit)         % scrollable page, one image per step
+function write_html(S, fname, o)                   % scrollable page, one image per step
+  detail = o.detail;  msz = o.msz;  openit = o.open;
   [~, base] = fileparts(fname);
   d = [base '_steps'];
   if ~exist(d, 'dir'), mkdir(d); end
   esc = @(t) strrep(strrep(strrep(t, '&', '&amp;'), '<', '&lt;'), '>', '&gt;');
-  box = '';  note = '';  cap = '';
+  box = '';  box0 = '';  note = '';  cap = '';
   if ~isempty(detail)                               % where the detail crop sits, in %% of the frame
-    box = sprintf('<div class="box" style="left:%.3f%%;top:%.3f%%;width:%.3f%%;height:%.3f%%"></div>', ...
-                  100 * (detail(2) - 1) / msz(2), 100 * (detail(1) - 1) / msz(1), ...
-                  100 * detail(4) / msz(2), 100 * detail(3) / msz(1));
+    mkbox = @(d, z) sprintf('<div class="box" style="left:%.3f%%;top:%.3f%%;width:%.3f%%;height:%.3f%%"></div>', ...
+                            100 * (d(2) - 1) / z(2), 100 * (d(1) - 1) / z(1), 100 * d(4) / z(2), 100 * d(3) / z(1));
+    box = mkbox(detail, msz);  box0 = mkbox(o.detail0, o.msz0);     % box0: on the frame before it is turned
     note = [' Under each whole-frame view is a detail crop of the yellow box at full ' ...
             'pixel size, where fine changes (hot pixels, noise, sharpening) are visible.'];
-    cap  = sprintf('Detail: sensor rows %d-%d, columns %d-%d, every pixel shown', detail(1), ...
+    cap  = sprintf('Detail: rows %d-%d, columns %d-%d of the upright frame, every pixel shown', detail(1), ...
                    detail(1) + detail(3) - 1, detail(2), detail(2) + detail(4) - 1);
   end
   f = fopen(fullfile(d, 'index.html'), 'w');
@@ -230,7 +265,7 @@ function write_html(S, fname, detail, msz, openit)         % scrollable page, on
       fprintf(f, ['<h2 id="s%d">%d. %s <span class="t">(%.2f s)</span></h2><p>%s</p>' ...
         '<div class="full"><img src="%s" data-prev="%s" alt="%s">%s</div>\n'], k, k, ...
         esc(S(k).name), S(k).time, esc(S(k).what), png, prv, esc(S(k).name), ...
-        ifelse_str(isempty(S(k).crop), '', box));
+        ifelse_str(isempty(S(k).crop), '', ifelse_str(k == 1, box0, box)));
       if ~isempty(S(k).crop)
         imwrite(S(k).crop, fullfile(d, sprintf('c%02d.png', k)));
         fprintf(f, ['<div class="det"><img class="crop" src="c%02d.png" data-prev="c%02d.png" ' ...

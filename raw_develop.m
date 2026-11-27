@@ -8,7 +8,7 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 %   [img, info] = raw_develop('x.NEF', 'demosaic', 'half');     % half size, about twice as fast
 %
 % The same pipeline as raw_steps (which calls this function and adds a preview
-% of every step): decode, black level, normalise, hot pixels, white balance,
+% of every step): decode, orientation, black level, normalise, hot pixels, white balance,
 % highlights, demosaic, noise reduction, colour matrix, exposure and tone,
 % film LUT, sharpen, output. The same options give the same image, with one
 % difference in the defaults: raw_develop demosaics at full size ('edge'),
@@ -38,20 +38,24 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 %               exposure on sRGB-encoded values. Sets 'contrast' to 0 unless
 %               you pass 'contrast' yourself (the LUT brings its own curve).
 %   'lutmix'    LUT strength 0..1, blended in sRGB space (default 1)
-%   'bl','wl','cfa','M'   override values read from the file
+%   'rotate'    'auto' (default: turn the picture upright as the camera recorded;
+%               needs LibRaw's tools) | 'none' | 90, 180 or 270 degrees clockwise
+%   'bl','wl','cfa','M'   override values read from the file ('cfa' as stored,
+%               before the frame is turned)
 %   'decoder'   'auto' (default: LibRaw's tools if installed, else dcraw) |
 %               'libraw' | 'dcraw'. See raw_read.m.
 %   'verbose'   true: print one line per step (default false)
 %
-% out  : 8-bit sRGB image, sensor orientation (never rotated)
+% out  : 8-bit sRGB image, upright
 % info : what was used: file, camera, decoder, cfa, bl, wl, wb (gains) and
 %        wbsrc, M (colour matrix as applied), hot (pixels replaced per test),
-%        scale (exposure divisor), size, lut, saved (file written, '' if
-%        none), and steps (name, what, time of every step)
+%        rot (degrees turned clockwise), scale (exposure divisor), size, lut,
+%        saved (file written, '' if none), and steps (name, what, time of each)
 %
 % For raw_steps only: 'preview', a function [img, crop, state] = f(state, x, sc,
-% ismosaic, to8bit) called after every step, and 'pstate', its initial state.
-% They fill the third and fourth outputs (steps with images, final state).
+% ismosaic, to8bit) called after every step; 'pstate', its initial state; and
+% 'onrotate', state = f(state, quarter_turns), called once before the first
+% preview. They fill the third and fourth outputs (steps with images, final state).
 
   o = opts(varargin{:});
   fname = tilde_expand(fname);                          % '~' is not expanded inside quotes
@@ -95,7 +99,13 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
   if numel(cfa) ~= 4 || nnz(cfa == 'R') ~= 1 || nnz(cfa == 'G') ~= 2 || nnz(cfa == 'B') ~= 1
     error('raw_develop: CFA must be a 2x2 Bayer pattern like RGGB, got ''%s''', cfa);
   end
-  [cR, cG, cB] = cfa_masks(cfa, size(m));               % logical masks
+  if ischar(o.rotate) && strcmpi(o.rotate, 'auto')      % how far to turn the frame, clockwise
+    if isempty(info.rot), rot = 0;  rsrc = 'unknown';
+    else, rot = info.rot;  rsrc = 'as recorded by the camera'; end
+  elseif ischar(o.rotate), rot = 0;  rsrc = 'off';
+  else, rot = o.rotate;  rsrc = 'as asked';
+  end
+  if ~isempty(o.onrotate), pst = o.onrotate(pst, rot / 90); end   % raw_steps wants to know before the first preview
   view_lin = [];                                        % previews of the linear steps: one fixed
   if ~isempty(o.preview)                                % gain for all of them, so they compare
     p = pct((m(1:7:end) - bl) / (wl - bl), 0.995);
@@ -108,6 +118,30 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
   [S, pst] = step(S, pst, o, 'Decode', sprintf(['Unpack the compressed %d x %d sensor values ' ...
           '(%s), colour pattern %s. Grey mosaic, raw numbers incl. black offset.'], ...
           size(m, 2), size(m, 1), info.decoder, cfa), t, @() m / (wl - bl), 1, true, view_lin);
+
+  % ------------------------------------------------------------ orientation
+  % Turned here, on the mosaic, so that every later step and preview is upright.
+  % The colour pattern turns with the frame (both sides are even, so the 2x2
+  % tiling stays a tiling). Most converters turn the finished image instead.
+  t = tic;
+  if rot ~= 0
+    cfa0 = cfa;  q = rot / 90;
+    m    = rot90(m, -q);                                % rot90 turns counter-clockwise
+    P    = rot90(reshape(cfa, 2, 2)', -q);  cfa = reshape(P', 1, 4);
+    if mod(q, 2), info.blc = info.blc([1 4 3 2]); end   % the green beside red is now the one below it
+    [S, pst] = step(S, pst, o, 'Orientation', sprintf(['Turn the frame upright: %d degrees clockwise (%s). ' ...
+            'The colour pattern turns with it: %s becomes %s.'], rot, rsrc, cfa0, cfa), t, ...
+            @() m / (wl - bl), 1, true, view_lin);
+  else
+    switch rsrc
+      case 'unknown', what = ['The file does not say which way up it is (dcraw and TIFF input do not ' ...
+                              'report it): not turned. Pass ''rotate'', 90, 180 or 270 if it is sideways.'];
+      case 'off',     what = 'Turning is off (''rotate'', ''none''): no change.';
+      otherwise,      what = sprintf('The frame is upright already (%s): no change.', rsrc);
+    end
+    [S, pst] = step(S, pst, o, 'Orientation', what, t, [], 1, true, []);
+  end
+  [cR, cG, cB] = cfa_masks(cfa, size(m));               % which pixel is which colour
 
   % ------------------------------------------------------------- 2 linearise
   t = tic;
@@ -175,7 +209,7 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
   elseif strcmpi(wbm, 'camera')
     g = info.mul(1:3) / info.mul(2);  src = 'camera as-shot';
   else                                                  % grey world
-    md = [median(m(cR)(1:3:end)), median(m(cG)(1:3:end)), median(m(cB)(1:3:end))];
+    md = [median(m(cR)), median(m(cG)), median(m(cB))];   % all pixels: the answer must not depend on how the frame is turned
     g  = md(2) ./ md;  src = 'grey world';
     if ~all(isfinite(g) & g > 0)
       warning('raw_develop: grey world failed (channel medians %g %g %g); no white balance', md);
@@ -359,7 +393,7 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
   end
   info = struct('file', fname, 'camera', info.camera, 'decoder', info.decoder, 'cfa', cfa, ...
                 'bl', bl, 'wl', wl, 'wb', g_wb, 'wbsrc', src_wb, 'M', M, 'hot', nhot, 'scale', s, ...
-                'size', [h w], 'lut', o.lut, 'saved', saved, ...
+                'rot', rot, 'size', [h w], 'lut', o.lut, 'saved', saved, ...
                 'steps', {rmfield(S, {'img', 'crop'})});
   if nargout == 0, clear out; end
 end
@@ -382,7 +416,7 @@ function o = opts(varargin)
   o = struct('demosaic', 'edge', 'wb', 'camera', 'hot', [3 1.25], 'hotedges', false, ...
              'nr', [3 0], 'ev', 0, 'expose', 'auto', 'contrast', 0.25, 'sharpen', [0.5 1], ...
              'lut', '', 'lutmix', 1, 'bl', [], 'wl', [], 'cfa', [], 'M', [], 'decoder', 'auto', ...
-             'save', '', 'verbose', false, 'preview', [], 'pstate', []);
+             'rotate', 'auto', 'save', '', 'verbose', false, 'preview', [], 'pstate', [], 'onrotate', []);
   if mod(numel(varargin), 2)
     error('raw_develop: options must be name, value pairs');
   end
@@ -404,6 +438,10 @@ function o = opts(varargin)
   end
   if ~(ischar(o.demosaic) && any(strcmpi(o.demosaic, {'edge', 'bilinear', 'half'})))
     error('raw_develop: ''demosaic'' must be ''edge'', ''bilinear'' or ''half''');
+  end
+  if ~((ischar(o.rotate) && any(strcmpi(o.rotate, {'auto', 'none'}))) || ...
+       (isnumeric(o.rotate) && isscalar(o.rotate) && any(o.rotate == [0 90 180 270])))
+    error('raw_develop: ''rotate'' must be ''auto'', ''none'', 0, 90, 180 or 270');
   end
   if ~ischar(o.save), error('raw_develop: ''save'' must be a file name'); end
   if ~isempty(o.save)                               % say so before developing, not after

@@ -5,8 +5,8 @@ one pipeline:
 
 - **`raw_develop`** gives the finished image.
 - **`raw_steps`** shows the image after every step of the way there: decode,
-  black level, hot pixels, white balance, demosaic, colour matrix, tone, film
-  LUT, sharpening, output.
+  orientation, black level, hot pixels, white balance, demosaic, colour matrix,
+  tone, film LUT, sharpening, output.
 
 ```octave
 img = raw_develop('samples/AAA_2641.NEF');                        % full size, 8-bit sRGB
@@ -47,7 +47,7 @@ previous step.
 |---|---|
 | `raw_develop.m` | The pipeline: raw file in, sRGB image out. |
 | `raw_steps.m` | Calls `raw_develop`, keeps a preview of every step, builds the HTML page. |
-| `raw_read.m` | Reads the mosaic and what the file says about it: colour pattern, black and white level, as-shot white balance, colour matrix. |
+| `raw_read.m` | Reads the mosaic and what the file says about it: colour pattern, black and white level, as-shot white balance, colour matrix, orientation. |
 | `raw_dehot.m` | Hot-pixel removal: two tests plus an "is it isolated?" check. |
 | `raw_dehot_edges.m` | Experimental extension for hot pixels right beside edges. Off by default, see below. |
 | `tests/raw_test.m` | Regression test, about two minutes. |
@@ -70,10 +70,30 @@ Two real raw files, a Nikon D610 NEF (ISO 3200) and an OM System OM-5 ORF
 - The Portra LUT gives the expected look on both: lifted shadows, softer
   contrast, gentler colour.
 - `raw_develop` and `raw_steps` give identical images for identical options.
+- Orientation: copies of both files re-tagged as shot on the side come out
+  turned, the same way round as from LibRaw's own developer, and otherwise
+  identical to the unturned picture (within 1 level out of 255).
 
-Everything else rests on made-up images. Not checked on real files: portrait
-orientation, cameras with a per-colour black level, clipped highlights (both
+Everything else rests on made-up images. Not checked on real files: a picture
+actually taken in portrait orientation (both samples were shot level; the
+check above uses re-tagged copies), cameras with a per-colour black level, clipped highlights (both
 frames are dark), long exposures with many hot pixels, and Windows.
+
+## Orientation
+
+A raw file stores the frame as the sensor sat, plus a note saying how the
+camera was held. The second step, "Orientation", turns the mosaic upright, and
+its colour pattern with it (a quarter turn makes RGGB into GRBG or GBRG), so
+every later step and the result are upright. The same picture developed turned
+or unturned differs by rounding only.
+
+`'rotate'` chooses: `'auto'` (default, as the camera recorded), `'none'`, or
+`90`, `180`, `270` degrees clockwise. The camera's note is read through LibRaw's
+tools. With dcraw or TIFF input it is not known and the frame is left as it is;
+the step says so, and `'rotate', 90` or `270` turns it by hand.
+
+In `raw_steps`, `'roi'` and `'detail'` count pixels in the upright frame; step 1
+shows the same patch as the sensor recorded it.
 
 ## Demosaicing
 
@@ -148,12 +168,12 @@ LUTs are recognised and reported as such.
 
 ## Tests
 
-Without `samples/` the test runs its 38 checks on made-up data; with the three
-sample files it runs all 53.
+Without `samples/` the test runs its 46 checks on made-up data; with the three
+sample files it runs all 65 (two of them need `exiftool`).
 
 ```octave
 cd tests
-raw_test                 % 53 checks; uses ../samples when present
+raw_test                 % 65 checks; uses ../samples when present
 ```
 
 ```octave

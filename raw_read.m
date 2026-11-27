@@ -15,6 +15,8 @@ function [m, info] = raw_read(fname, decoder)
 %   wl       white level: sensor values at or above it are clipped
 %   mul      as-shot white balance [R G B], [] if the file has none
 %   M        3x3 camera RGB -> linear sRGB, applied after white balance, [] if none
+%   rot      degrees to turn the frame clockwise to make it upright (0, 90, 180
+%            or 270), as the camera recorded; [] if not known (dcraw, TIFF)
 %   note     where bl, wl, mul and M came from (one line each)
 %
 % Decoders:
@@ -36,7 +38,7 @@ function [m, info] = raw_read(fname, decoder)
     m = imread(fname);
     if ndims(m) > 2, error('raw_read: %s is not a single-channel mosaic', fname); end
     info = struct('decoder', 'tiff', 'camera', '', 'cfa', 'RGGB', 'bl', 0, 'blc', [0 0 0 0], ...
-                  'wl', 16383, 'mul', [], 'M', [], 'note', {{'TIFF input: cfa, black and white level are assumptions'}});
+                  'wl', 16383, 'mul', [], 'M', [], 'rot', [], 'note', {{'TIFF input: cfa, black and white level are assumptions'}});
     return;
   end
   switch lower(decoder)
@@ -138,8 +140,17 @@ function [m, info] = read_libraw(f)
     wl = 2 ^ ceil(log2(double(max(m(:))) + 1)) - 1;
     note{end+1} = sprintf('white level %d: guessed from the largest value in the frame (pass ''wl'' if wrong)', wl);
   end
+  % orientation: LibRaw's flip code, as in dcraw -t (0 none, 3 = 180, 5 = 90 counter-clockwise, 6 = 90 clockwise)
+  rot = [];
+  t = regexp(txt, 'Image flip:\s*(\d+)', 'tokens', 'once');
+  if ~isempty(t)
+    k = find(str2double(t{1}) == [0 6 3 5]);        % -> 0, 90, 180, 270 degrees clockwise
+    if ~isempty(k), rot = 90 * (k - 1); end
+  end
+  if isempty(rot), note{end+1} = 'orientation: not known';
+  else,            note{end+1} = sprintf('orientation: turn %d degrees clockwise to make it upright (as recorded by the camera)', rot); end
   info = struct('decoder', 'libraw', 'camera', strtrim(cam{1}), 'cfa', cfa, 'bl', mean(blc), 'blc', blc, ...
-                'wl', wl, 'mul', mul, 'M', M, 'note', {note});
+                'wl', wl, 'mul', mul, 'M', M, 'rot', rot, 'note', {note});
 end
 
 function M = getmat(txt, head)                      % 3 rows of 3 numbers after a heading
@@ -178,8 +189,9 @@ function [m, info] = read_dcraw(f)
     note{end+1} = sprintf('black level %d, white level %d: dcraw', bl, wl);
   end
   note{end+1} = 'colour matrix: none (dcraw does not report it; pass ''M'' or install LibRaw''s tools)';
+  note{end+1} = 'orientation: not known (dcraw does not report it; pass ''rotate'' or install LibRaw''s tools)';
   info = struct('decoder', 'dcraw', 'camera', strtrim(cam{1}), 'cfa', cfa, 'bl', bl, 'blc', [bl bl bl bl], ...
-                'wl', wl, 'mul', mul, 'M', [], 'note', {note});
+                'wl', wl, 'mul', mul, 'M', [], 'rot', [], 'note', {note});
 end
 
 function [imgs, logs] = dcraw_tiff(jobs, f)        % run dcraw -c into temp TIFFs
