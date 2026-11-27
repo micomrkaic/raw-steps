@@ -29,7 +29,10 @@ function [rgb, P] = raw_lens(rgb, shot, lens, db, cfa)
 % db   : folder with lensfun's .xml files; '' looks in the usual places
 % P    : what was found and done: applied (true/false), why (reason if not),
 %        name (profile used), crop (camera, calibration), did (one line per
-%        correction), scale (enlargement needed to leave no empty border)
+%        correction), scale (enlargement needed to leave no empty border),
+%        and the coefficients for this shot: tca (colour fringes), vig
+%        (vignetting), dist (distortion). To leave one correction out, empty
+%        its field before the next call:  P.tca = [];
 %
 % Three corrections, each only if the profile has data for it:
 %   colour fringes   red and blue drawn slightly larger or smaller than green

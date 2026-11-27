@@ -190,6 +190,11 @@ picks a profile by name; `'focal'` and `'aperture'` supply what a manual lens
 does not record. Naming the lens mostly needs exiftool: LibRaw alone reports
 Olympus lens names but not Nikon's.
 
+Each correction can be left out on its own: `'fringes', false`,
+`'vignetting', false`, `'distortion', false`. A profile describes a typical
+copy of a lens, and yours may differ; see the red fringes on the OM-5 frame
+below.
+
 **The same file develops differently on a machine with the database than on
 one without.** `info.lens` and the step captions say what was done.
 
@@ -339,12 +344,12 @@ LUT the two differ by half a level on average, 8 at most.
 GitHub runs the test on every push (`.github/workflows/test.yml`), on Ubuntu
 24.04 with Octave 8.4, without the sample files.
 
-Without `samples/` the test runs its 82 checks on made-up data; with the three
-sample files it runs all 107 (four of them need `exiftool`).
+Without `samples/` the test runs its 83 checks on made-up data; with the three
+sample files it runs all 108 (four of them need `exiftool`).
 
 ```octave
 cd tests
-raw_test                 % 107 checks; uses ../samples when present
+raw_test                 % 108 checks; uses ../samples when present
 ```
 
 ```octave

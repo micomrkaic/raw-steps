@@ -45,6 +45,10 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
 %               otherwise the step says why not and changes nothing) | 'off' |
 %               a lens name from the database, to choose the profile yourself.
 %               See raw_lens.m. Naming lenses mostly needs exiftool.
+%   'fringes', 'vignetting', 'distortion'   false leaves that one lens
+%               correction out (default true for all three). A profile
+%               describes a typical copy of a lens; if yours differs, a
+%               correction can do more harm than good.
 %   'lensdb'    folder with lensfun's .xml files, if not in a usual place
 %   'focal', 'aperture'   focal length in mm and f-number, if the file does not
 %               record them (a manual lens) or records them wrongly
@@ -298,6 +302,9 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
       end
     end
   end
+  if ~o.fringes,    lensP.tca  = []; end                % each of the three can be left out
+  if ~o.vignetting, lensP.vig  = []; end
+  if ~o.distortion, lensP.dist = []; end
   if lensP.applied && ~isempty(lensP.tca)
     [m, lensP] = raw_lens(m, lensP, '', '', cfa);
     [S, pst] = step(S, pst, o, 'Colour fringes', sprintf(['The lens draws red and blue slightly larger or smaller ' ...
@@ -305,8 +312,9 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
             'each in its own colour plane.'], lensP.name, info.shot.focal, lensP.did{end}), t, @() m, 1, true, view_lin);
   else
     if strcmpi(o.lens, 'off'), what = 'Lens corrections are off (''lens'', ''off''): no change.';
-    elseif lensP.applied,      what = sprintf('The profile "%s" has no data on colour fringes: no change.', lensP.name);
-    else,                      what = sprintf('Colour fringes not corrected: %s.', lensP.why); end
+    elseif ~lensP.applied,     what = sprintf('Colour fringes not corrected: %s.', lensP.why);
+    elseif ~o.fringes,         what = 'The correction of colour fringes is off (''fringes'', false): no change.';
+    else,                      what = sprintf('The profile "%s" has no data on colour fringes: no change.', lensP.name); end
     [S, pst] = step(S, pst, o, 'Colour fringes', what, t, [], 1, true, []);
   end
 
@@ -349,13 +357,18 @@ function [out, info, S, pst] = raw_develop(fname, varargin)
   t = tic;
   if lensP.applied && (~isempty(lensP.vig) || ~isempty(lensP.dist))
     nd = numel(lensP.did);  [rgb, lensP] = raw_lens(rgb, lensP);
+    off = '';
+    if ~o.vignetting, off = ' (vignetting: off)'; elseif ~o.distortion, off = ' (distortion: off)'; end
     [S, pst] = step(S, pst, o, 'Lens', sprintf(['Correct what the lens did, with the lensfun profile "%s" ' ...
-            'at %g mm, f/%g: %s. Resampled once (bilinear).'], lensP.name, info.shot.focal, info.shot.aperture, ...
-            strjoin(lensP.did(nd + 1:end), '; ')), t, @() rgb, sc, false, view_lin);
+            'at %g mm, f/%g: %s%s.%s'], lensP.name, info.shot.focal, info.shot.aperture, ...
+            strjoin(lensP.did(nd + 1:end), '; '), off, ...
+            ifelse_str(isempty(lensP.dist), '', ' Resampled once (bilinear).')), t, @() rgb, sc, false, view_lin);
   else
     if strcmpi(o.lens, 'off'), what = 'Lens corrections are off (''lens'', ''off''): no change.';
-    elseif lensP.applied,      what = sprintf('The profile "%s" has no vignetting or distortion data: no change.', lensP.name);
-    else,                      what = sprintf('Vignetting and distortion not corrected: %s.', lensP.why); end
+    elseif ~lensP.applied,     what = sprintf('Vignetting and distortion not corrected: %s.', lensP.why);
+    elseif ~o.vignetting && ~o.distortion
+      what = 'Vignetting and distortion corrections are off (''vignetting'', false, ''distortion'', false): no change.';
+    else,                      what = sprintf('The profile "%s" has no vignetting or distortion data to apply: no change.', lensP.name); end
     [S, pst] = step(S, pst, o, 'Lens', what, t, [], 1, false, []);
   end
 
@@ -516,7 +529,7 @@ end
 function o = opts(varargin)
   o = struct('demosaic', 'edge', 'wb', 'camera', 'hot', [3 1.25], 'hotedges', false, ...
              'highlights', 'recover', 'nr', [1 1], 'ev', 0, 'expose', 'auto', 'contrast', 0.25, 'sharpen', [0.5 1], ...
-             'lens', 'auto', 'lensdb', '', 'focal', [], 'aperture', [], 'lut', '', 'lutmix', 1, 'lutinterp', 'trilinear', 'bl', [], 'wl', [], 'cfa', [], 'M', [], 'decoder', 'auto', ...
+             'lens', 'auto', 'lensdb', '', 'focal', [], 'aperture', [], 'fringes', true, 'vignetting', true, 'distortion', true, 'lut', '', 'lutmix', 1, 'lutinterp', 'trilinear', 'bl', [], 'wl', [], 'cfa', [], 'M', [], 'decoder', 'auto', ...
              'rotate', 'auto', 'save', '', 'bits', 8, 'verbose', false, 'preview', [], 'pstate', [], 'onrotate', []);
   if mod(numel(varargin), 2)
     error('raw_develop: options must be name, value pairs');
@@ -547,6 +560,11 @@ function o = opts(varargin)
   if ~((ischar(o.rotate) && any(strcmpi(o.rotate, {'auto', 'none'}))) || ...
        (isnumeric(o.rotate) && isscalar(o.rotate) && any(o.rotate == [0 90 180 270])))
     error('raw_develop: ''rotate'' must be ''auto'', ''none'', 0, 90, 180 or 270');
+  end
+  for k = {'fringes', 'vignetting', 'distortion'}
+    v = o.(k{1});
+    if ~((islogical(v) || isnumeric(v)) && isscalar(v)), error('raw_develop: ''%s'' must be true or false', k{1}); end
+    o.(k{1}) = logical(v);
   end
   for k = {'focal', 'aperture'}
     v = o.(k{1});
